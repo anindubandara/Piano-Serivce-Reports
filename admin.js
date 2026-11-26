@@ -27,7 +27,7 @@
     renderResults();
     try {
       const res = await core.callApi('admin_list');
-      A.data = { reports: res.reports || [], technicians: res.technicians || [], sheetUrl: res.sheetUrl || '', loadedAt: new Date().toISOString() };
+      A.data = { reports: res.reports || [], technicians: res.technicians || [], codeOverrides: res.codeOverrides || [], sheetUrl: res.sheetUrl || '', loadedAt: new Date().toISOString() };
       A.error = null;
       core.kv.set('admin_data', A.data).catch(() => {});
     } catch (e) {
@@ -35,6 +35,46 @@
       if (e.code === 'AUTH' || e.code === 'INACTIVE') return core.handleAuthFailure(e);
     } finally { A.loading = false; }
     if (core.state.view === 'home') { renderFiltersOptions(); renderResults(); }
+  }
+
+  // "GB1K SC3 PE//LR2.WITH BENCH" → "GB1K"; "U1J-SILENT PE//…" → "U1J"; old "Yamaha U1" → "U1"
+  function modelFamily(code) {
+    return String(code || '').replace(/^yamaha\s+/i, '').split(/[\s/]/)[0].replace(/-SILENT$/i, '') || String(code || '');
+  }
+
+  // ---------- Model + colour → official YRMS product code ----------
+  const CATALOG = window.PIANO_CATALOG || { models: {}, codes: [], finishLabels: {} };
+  const OFFICIAL = new Set(CATALOG.codes);
+  const nkey = s => String(s || '').toUpperCase().replace(/^YAMAHA\s+/, '').replace(/[^A-Z0-9]/g, '');
+  const CAT_BY_KEY = new Map(Object.keys(CATALOG.models).map(k => [nkey(k), k]));
+  const FINISH_CODES = Object.keys(CATALOG.finishLabels).sort((a, b) => b.length - a.length);
+  function reportFinish(r) {
+    if (r.color === 'PE') return 'PE';
+    if (r.color === 'PW') return 'PWH';
+    const t = String(r.specialFinish || '').toUpperCase();
+    const lead = /^([A-Z]{1,5})\s*[–-]/.exec(t);                          // "PM – Polished Mahogany"
+    if (lead && CATALOG.finishLabels[lead[1]] !== undefined) return lead[1];
+    for (const c of FINISH_CODES) if (new RegExp('\\b' + c + '\\b').test(t)) return c;     // "pm", "PAW"
+    for (const [c, label] of Object.entries(CATALOG.finishLabels)) if (label && t.includes(label.toUpperCase())) return c;
+    return '';
+  }
+  // Returns { code, why } — why explains a blank code
+  function resolveCode(r) {
+    const raw = String(r.model || '').trim();
+    if (OFFICIAL.has(raw)) return { code: raw };
+    const fin = reportFinish(r);
+    const mk = nkey(raw);
+    const ov = (A.data && A.data.codeOverrides || []).find(o => nkey(o.model) === mk && (!o.finish || o.finish.toUpperCase() === fin));
+    if (ov && ov.code) return { code: ov.code };
+    const name = CAT_BY_KEY.get(mk);
+    if (!name) return { code: '', why: `model "${raw}" not in the product list` };
+    const fins = CATALOG.models[name].finishes;
+    if (fins[fin]) return { code: fins[fin] };
+    if (fin === 'PWH' && fins.PWHC) return { code: fins.PWHC };
+    if (fin === 'PE' && fins.PEC) return { code: fins.PEC };
+    const keys = Object.keys(fins);
+    if (keys.length === 1 && keys[0] === '') return { code: fins[''] };
+    return { code: '', why: `no ${fin || colorText(r)} version of ${name} in the product list` };
   }
 
   function colorText(r) {
@@ -52,7 +92,7 @@
       if (f.country && r.country !== f.country) return false;
       if (f.tech && r.techId !== f.tech) return false;
       if (f.service && !(r.services || []).includes(f.service)) return false;
-      if (q && ![r.model, r.serial, r.location, r.comments, r.techName, r.techId, r.country, r.company, colorText(r)].join(' ').toLowerCase().includes(q)) return false;
+      if (q && ![r.model, r.serial, r.comments, r.techName, r.techId, r.country, r.company, colorText(r)].join(' ').toLowerCase().includes(q)) return false;
       return true;
     }).sort((a, b) => String(b.serviceDate).localeCompare(String(a.serviceDate)) || String(b.submittedAt).localeCompare(String(a.submittedAt)));
   }
@@ -87,7 +127,7 @@
         const r = list.find(x => x.techId === id); const t = techName.get(id);
         return [(t && t.name) || (r && r.techName) || id, n, (t && t.country) || (r && r.country) || ''];
       }),
-      byModel: count(r => r.model),
+      byModel: count(r => modelFamily(r.model)),
       byMonth: count(r => String(r.serviceDate).slice(0, 7)).sort((a, b) => a[0].localeCompare(b[0])),
     };
   }
@@ -109,7 +149,7 @@
     els.tech = h('select', { class: 'select', 'aria-label': 'Technician' });
     els.service = h('select', { class: 'select', 'aria-label': 'Service' },
       h('option', { value: '', text: 'All services' }), SERVICES.map(sv => h('option', { value: sv, text: sv, selected: f.service === sv })));
-    els.q = h('input', { class: 'input', type: 'search', placeholder: 'Search model, serial, location, comments…', value: f.q, 'aria-label': 'Search' });
+    els.q = h('input', { class: 'input', type: 'search', placeholder: 'Search model, serial, comments…', value: f.q, 'aria-label': 'Search' });
     els.deleted = h('input', { type: 'checkbox', checked: f.deleted });
     onF('from', els.from); onF('to', els.to); onF('country', els.country); onF('tech', els.tech); onF('service', els.service); onF('q', els.q); onF('deleted', els.deleted, 'checked');
 
@@ -117,12 +157,14 @@
     els.status = h('p', { class: 'list-status' });
     els.pdfBtn = h('button', { class: 'btn', type: 'button', onclick: downloadPdf }, 'Download PDF report');
     els.xlsBtn = h('button', { class: 'btn secondary', type: 'button', onclick: downloadXlsx }, 'Download Excel (raw data)');
+    els.woBtn = h('button', { class: 'btn secondary', type: 'button', onclick: downloadWorkOrders }, 'Download for work system');
 
     const dash = h('div', { class: 'admin' },
       h('h1', { text: 'Admin dashboard' }),
       h('p', { class: 'sub' }, `Signed in as ${s.name} · `,
         h('button', { class: 'linkish', type: 'button', text: 'Refresh data', onclick: () => load(true) })),
-      h('div', { class: 'btn-row' }, els.pdfBtn, els.xlsBtn),
+      h('div', { class: 'btn-row' }, els.pdfBtn, els.xlsBtn, els.woBtn),
+      h('p', { class: 'hint', text: '"Download for work system" makes the Standardized Work Orders file for YRMS from the filtered reports (deleted reports are always left out).' }),
       h('div', { class: 'btn-row', style: 'margin-top:10px' },
         h('button', { class: 'btn ghost small', type: 'button', text: '+ Submit a report myself', onclick: () => core.go('new') }),
         els.sheetLink = h('a', { class: 'btn ghost small', target: '_blank', rel: 'noopener', text: 'Open Google Sheet ↗', hidden: true })),
@@ -167,12 +209,12 @@
     els.filterCount.hidden = !n; els.filterCount.textContent = String(n);
     if (!A.data) {
       els.results.replaceChildren(h('div', { class: 'empty card' }, A.error ? (A.error === 'offline' ? 'You are offline. Connect to load the reports.' : 'Could not load: ' + A.error) : h('span', null, h('span', { class: 'spinner' }), ' Loading all reports…')));
-      els.pdfBtn.disabled = els.xlsBtn.disabled = true;
+      els.pdfBtn.disabled = els.xlsBtn.disabled = els.woBtn.disabled = true;
       return;
     }
     const list = filtered();
     const st = stats(list);
-    els.pdfBtn.disabled = els.xlsBtn.disabled = false;
+    els.pdfBtn.disabled = els.xlsBtn.disabled = els.woBtn.disabled = false;
     const tile = (num, label) => h('div', { class: 'tile' }, h('b', { text: String(num) }), h('span', { text: label }));
     const max = Math.max(1, ...st.services.map(x => x[1]));
     els.results.replaceChildren(
@@ -195,7 +237,7 @@
     return h('li', null, h('button', { class: 'report-item' + (r.status === 'Deleted' ? ' is-deleting' : ''), type: 'button', onclick: () => showDetail(r) },
       h('div', { class: 'ri-top' }, h('span', { class: 'ri-model', text: r.model }), h('span', { class: 'ri-date', text: core.fmtDate(r.serviceDate) })),
       h('div', { class: 'ri-meta', text: `${r.techName} · ${r.country}` }),
-      h('div', { class: 'ri-meta', text: [`S/N ${r.serial}`, colorText(r), r.location, (r.photoIds || []).length ? `${r.photoIds.length} photo${r.photoIds.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') }),
+      h('div', { class: 'ri-meta', text: [`S/N ${r.serial}`, colorText(r), r.reRepair ? 'Re-repair' : '', (r.photoIds || []).length ? `${r.photoIds.length} photo${r.photoIds.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') }),
       h('div', { class: 'chips' }, chips)));
   }
 
@@ -203,9 +245,9 @@
     const h = core.h;
     const rows = [
       ['Technician', `${r.techName} (${r.techId})`], ['Country', r.country], ['Company', r.company],
-      ['Piano model', r.model], ['Serial number', r.serial], ['Color / finish', colorText(r)],
+      ['Piano model', r.model], ['Product code (for YRMS)', resolveCode(r).code || '— (' + (resolveCode(r).why || 'not found') + ')'], ['Serial number', r.serial], ['Color / finish', colorText(r)],
       ['Service date', core.fmtDate(r.serviceDate)], ['Service provided', (r.services || []).join(', ')],
-      ['Location / customer', r.location || '—'], ['Comments', r.comments || '—'],
+      ['Re-repair', r.reRepair ? 'Yes' : 'No'], ['Comments', r.comments || '—'],
       ['Submitted', core.fmtDateTime(r.submittedAt)], r.editedAt ? ['Last edited', core.fmtDateTime(r.editedAt)] : null,
       ['Status', r.status], ['Report ID', r.reportId],
     ].filter(Boolean);
@@ -292,31 +334,152 @@
 
   async function buildXlsx(reports, technicians) {
     const RH = ['Report ID', 'Status', 'Submitted At', 'Last Edited', 'Service Date', 'Technician ID', 'Technician Name', 'Country', 'Company / Distributor',
-      'Piano Model', 'Serial Number', 'Color', 'Special Finish', 'Tuning', 'Regulation', 'Voicing', 'Repair', 'Services',
-      'Location / Customer', 'Comments', 'Photo Count', 'Photo 1', 'Photo 2', 'Photo 3'];
-    const RW = [38, 9, 17, 17, 12, 14, 22, 14, 24, 18, 15, 22, 18, 9, 11, 9, 9, 30, 28, 60, 11, 45, 45, 45];
+      'Piano Model', 'Official Product Code', 'Serial Number', 'Color', 'Special Finish', 'Tuning', 'Regulation', 'Voicing', 'Repair', 'Services',
+      'Re-repair', 'Comments', 'Photo Count', 'Photo 1', 'Photo 2', 'Photo 3'];
+    const RW = [38, 9, 17, 17, 12, 14, 22, 14, 24, 16, 32, 15, 22, 22, 9, 11, 9, 9, 30, 10, 60, 11, 45, 45, 45];
     const rrows = reports.map(r => {
       const sv = r.services || [], urls = r.photoUrls || [];
       return [r.reportId, r.status || 'Active', dateTimeCell(r.submittedAt), dateTimeCell(r.editedAt), dateCell(r.serviceDate), r.techId, r.techName, r.country, r.company || '',
-        r.model, r.serial, COLOR_LABELS[r.color] || r.color, r.specialFinish || '',
+        r.model, resolveCode(r).code, r.serial, COLOR_LABELS[r.color] || r.color, r.specialFinish || '',
         sv.includes('Tuning'), sv.includes('Regulation'), sv.includes('Voicing'), sv.includes('Repair'), sv.join(', '),
-        r.location || '', r.comments || '', (r.photoIds || []).length, urls[0] || '', urls[1] || '', urls[2] || ''];
+        !!r.reRepair, r.comments || '', (r.photoIds || []).length, urls[0] || '', urls[1] || '', urls[2] || ''];
     });
     const counts = new Map(); for (const r of reports) counts.set(r.techId, (counts.get(r.techId) || 0) + 1);
-    const TH = ['Technician ID', 'Name', 'Country', 'Company / Distributor', 'Role', 'Active', 'Reports (in this export)'];
-    const TW = [16, 26, 16, 26, 12, 9, 22];
-    const trows = technicians.map(t => [t.techId, t.name, t.country, t.company, t.role, !!t.active, counts.get(t.techId) || 0]);
+    const TH = ['Technician ID', 'Name', 'Country', 'Company / Distributor', 'Role', 'Active', 'Service Center Name', 'Distributor Code', 'Reports (in this export)'];
+    const TW = [16, 26, 16, 26, 12, 9, 26, 16, 22];
+    const trows = technicians.map(t => [t.techId, t.name, t.country, t.company, t.role, !!t.active, t.serviceCenter || '', t.distributorCode || '', counts.get(t.techId) || 0]);
 
     const zip = new JSZip();
     zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>');
     zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>');
     zip.file('docProps/core.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>Piano Service Reports — raw data</dc:title><dc:creator>${xmlEsc(core.state.session.name || '')}</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">${new Date().toISOString().replace(/\.\d+Z$/, 'Z')}</dcterms:created></cp:coreProperties>`);
-    const lastR = `$X$${rrows.length + 1}`, lastT = `$G$${trows.length + 1}`;
+    const lastR = `$${colName(RH.length - 1)}$${rrows.length + 1}`, lastT = `$${colName(TH.length - 1)}$${trows.length + 1}`;
     zip.file('xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Reports" sheetId="1" r:id="rId1"/><sheet name="Technicians" sheetId="2" r:id="rId2"/></sheets><definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Reports!$A$1:${lastR}</definedName><definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">Technicians!$A$1:${lastT}</definedName></definedNames></workbook>`);
     zip.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
     zip.file('xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF3B1F6B"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
     zip.file('xl/worksheets/sheet1.xml', sheetXml(RH, rrows, RW));
     zip.file('xl/worksheets/sheet2.xml', sheetXml(TH, trows, TW));
+    return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', compression: 'DEFLATE' });
+  }
+
+  // ------------------------------------------------------------------
+  // Work system export (YRMS "Standardized Work Orders" template)
+  // ------------------------------------------------------------------
+  const WO_HEADERS = ['Job Id', 'Serial Number', 'Product Code', 'WARRANTY', 'RE-REPAIR', 'STATUS', 'Repair In Date', 'Job Done Date',
+    'Issue Reported', 'Problem Found', 'Action Taken', 'Customer Name', 'Customer Email Address', 'Customer Country Code',
+    'Customer Phone Number', 'Sale Date', 'Part Code One', 'Part Qty One', 'Part Code Two', 'Part Qty Two', 'Part Code Three',
+    'Part Qty Three', 'Part Code Four', 'Part Qty Four', 'Total Part Cost', 'Total Labor Charges', 'Total Repair Charges',
+    'Service Center Name', 'Distributor Code'];
+  const WO_WIDTHS = [12, 15, 24, 12, 12, 12, 16, 15, 24, 42, 55, 15, 24, 23, 18, 12, 15, 14, 15, 14, 17, 16, 15, 15, 17, 21, 22, 21, 18];
+  const WO_FIXED = { email: 'test@test.com', phone: '123456789', customer: 'N/A', issue: 'Undefined', status: 'Closed', warranty: 'No' };
+
+  // International dialling codes by country name (technician's country on the Technicians tab)
+  const DIAL = {
+    'united arab emirates': '971', 'uae': '971', 'u.a.e': '971', 'u.a.e.': '971', 'dubai': '971', 'abu dhabi': '971',
+    'saudi arabia': '966', 'ksa': '966', 'kingdom of saudi arabia': '966', 'saudi': '966', 'qatar': '974', 'kuwait': '965',
+    'bahrain': '973', 'oman': '968', 'jordan': '962', 'lebanon': '961', 'iraq': '964', 'syria': '963', 'yemen': '967',
+    'palestine': '970', 'israel': '972', 'iran': '98', 'turkey': '90', 'türkiye': '90', 'turkiye': '90', 'cyprus': '357',
+    'egypt': '20', 'morocco': '212', 'algeria': '213', 'tunisia': '216', 'libya': '218', 'sudan': '249', 'south sudan': '211',
+    'nigeria': '234', 'ghana': '233', 'kenya': '254', 'tanzania': '255', 'uganda': '256', 'rwanda': '250', 'burundi': '257',
+    'ethiopia': '251', 'somalia': '252', 'djibouti': '253', 'eritrea': '291', 'south africa': '27', 'rsa': '27', 'namibia': '264',
+    'botswana': '267', 'zambia': '260', 'zimbabwe': '263', 'mozambique': '258', 'angola': '244', 'malawi': '265', 'lesotho': '266',
+    'eswatini': '268', 'swaziland': '268', 'madagascar': '261', 'mauritius': '230', 'seychelles': '248', 'reunion': '262',
+    'senegal': '221', 'ivory coast': '225', "cote d'ivoire": '225', "côte d'ivoire": '225', 'cameroon': '237', 'gabon': '241',
+    'congo': '242', 'republic of the congo': '242', 'drc': '243', 'dr congo': '243', 'democratic republic of the congo': '243',
+    'benin': '229', 'togo': '228', 'mali': '223', 'burkina faso': '226', 'niger': '227', 'chad': '235', 'guinea': '224',
+    'sierra leone': '232', 'liberia': '231', 'gambia': '220', 'mauritania': '222', 'cape verde': '238',
+    'uzbekistan': '998', 'kyrgyzstan': '996', 'kazakhstan': '7', 'tajikistan': '992', 'turkmenistan': '993', 'azerbaijan': '994',
+    'georgia': '995', 'armenia': '374', 'russia': '7', 'russian federation': '7', 'ukraine': '380', 'belarus': '375',
+    'moldova': '373', 'mongolia': '976', 'afghanistan': '93', 'pakistan': '92', 'india': '91', 'sri lanka': '94',
+    'bangladesh': '880', 'nepal': '977', 'maldives': '960', 'greece': '30', 'malta': '356',
+  };
+  function dialCode(country) {
+    const k = String(country || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    return DIAL[k] || DIAL[k.replace(/^the /, '')] || '';
+  }
+  const ddmmyyyy = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  function workOrderRows(reports) {
+    const techs = new Map((A.data.technicians || []).map(t => [t.techId, t]));
+    const list = reports.filter(r => r.status !== 'Deleted')
+      .sort((a, b) => String(a.serviceDate).localeCompare(String(b.serviceDate)) || String(a.submittedAt).localeCompare(String(b.submittedAt)));
+    const rows = list.map((r, i) => {
+      const t = techs.get(r.techId) || {};
+      const d = ddmmyyyy(r.serviceDate);
+      return [String(i + 1), r.serial || '', resolveCode(r).code, WO_FIXED.warranty, r.reRepair ? 'Yes' : 'No', WO_FIXED.status, d, d,
+        WO_FIXED.issue, r.comments || '-', (r.services || []).join(', ') || '-', WO_FIXED.customer, WO_FIXED.email,
+        dialCode(t.country || r.country), WO_FIXED.phone, '', '', '', '', '', '', '', '', '', '0', '0', '0',
+        t.serviceCenter || '', t.distributorCode || ''];
+    });
+    return { list, rows };
+  }
+
+  function workOrderIssues(list) {
+    const techs = new Map((A.data.technicians || []).map(t => [t.techId, t]));
+    const unresolved = list.map(r => [r, resolveCode(r)]).filter(([, x]) => !x.code);
+    const missingTech = [...new Set(list.filter(r => { const t = techs.get(r.techId); return !t || !t.serviceCenter || !t.distributorCode; }).map(r => r.techName || r.techId))];
+    const noDial = [...new Set(list.filter(r => { const t = techs.get(r.techId) || {}; return !dialCode(t.country || r.country); }).map(r => (techs.get(r.techId) || {}).country || r.country || '(blank)'))];
+    const out = [];
+    if (unresolved.length) {
+      const why = [...new Set(unresolved.map(([, x]) => x.why))];
+      out.push(`${unresolved.length} report${unresolved.length > 1 ? 's' : ''} without a product code (${why.slice(0, 4).join('; ')}${why.length > 4 ? '; …' : ''}). Add the model + finish on the "Product Codes" tab of the Google Sheet to fix this, or fill the code in the file.`);
+    }
+    if (missingTech.length) out.push(`Missing Service Center Name or Distributor Code on the Technicians tab for: ${missingTech.join(', ')}.`);
+    if (noDial.length) out.push(`No country code known for: ${noDial.join(', ')}. That column will be blank.`);
+    return out;
+  }
+
+  function workOrderFileName(list) {
+    const months = [...new Set(list.map(r => String(r.serviceDate).slice(0, 7)).filter(Boolean))].sort();
+    const label = ym => { const [y, m] = ym.split('-'); return `${MON[+m - 1]}_${y}`; };
+    if (!months.length) return `Standardized_Work_Orders_${stamp()}.xlsx`;
+    if (months.length === 1) return `Standardized_Work_Orders_${label(months[0])}.xlsx`;
+    return `Standardized_Work_Orders_${label(months[0])}-${label(months[months.length - 1])}.xlsx`;
+  }
+
+  function downloadWorkOrders() {
+    const { list, rows } = workOrderRows(filtered());
+    if (!list.length) { core.toast('No reports to export. Check your filters.'); return; }
+    const go = () => busy(els.woBtn, 'Preparing…', async () => {
+      await loadScript('vendor/jszip.min.js');
+      const blob = await buildWorkOrdersXlsx(rows);
+      saveBlob(blob, workOrderFileName(list));
+      core.toast(`Work orders file downloaded (${rows.length} job${rows.length > 1 ? 's' : ''}).`);
+    });
+    const issues = workOrderIssues(list);
+    if (!issues.length) return go();
+    const h = core.h;
+    let close;
+    close = core.modal(h('div', { class: 'modal wide', role: 'dialog', 'aria-modal': 'true' },
+      h('h3', { text: 'Check before uploading' }),
+      h('ul', { class: 'issue-list' }, issues.map(t => h('li', { text: t }))),
+      h('p', { text: 'You can download anyway and fix these in the file, or fix them first in the Google Sheet and refresh.' }),
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'btn secondary', type: 'button', text: 'Cancel', onclick: () => close() }),
+        h('button', { class: 'btn', type: 'button', text: 'Download anyway', onclick: () => { close(); go(); } }))));
+  }
+
+  // Every cell is text, like the template; header dark blue, everything centred and wrapped
+  async function buildWorkOrdersXlsx(rows) {
+    const cell = (v, ref, s) => `<c r="${ref}" t="inlineStr" s="${s}"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+    const sheetRows = [`<row r="1" ht="22.05" customHeight="1">${WO_HEADERS.map((t, i) => cell(t, colName(i) + '1', 1)).join('')}</row>`];
+    rows.forEach((row, ri) => {
+      const n = ri + 2;
+      sheetRows.push(`<row r="${n}">${row.map((v, ci) => (v === '' ? '' : cell(v, colName(ci) + n, 2))).join('')}</row>`);
+    });
+    const sheet = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      '<sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>' +
+      `<cols>${WO_WIDTHS.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` +
+      `<sheetData>${sheetRows.join('')}</sheetData></worksheet>`;
+    const zip = new JSZip();
+    zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+    zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+    zip.file('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Work Orders" sheetId="1" r:id="rId1"/></sheets></workbook>');
+    zip.file('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+    zip.file('xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F4E78"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
+    zip.file('xl/worksheets/sheet1.xml', sheet);
     return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', compression: 'DEFLATE' });
   }
 
@@ -510,11 +673,11 @@
       const cols = [
         { key: 'date', title: 'Date', w: 68 },
         { key: 'tech', title: 'Technician', w: 108 },
-        { key: 'model', title: 'Model', w: 80 },
+        { key: 'model', title: 'Model', w: 84 },
         { key: 'serial', title: 'Serial no.', w: 70 },
         { key: 'finish', title: 'Finish', w: 78 },
         { key: 'services', title: 'Services', w: 86 },
-        { key: 'loc', title: 'Location / customer', w: 94 },
+        { key: 're', title: 'Re-repair', w: 50 },
         { key: 'comments', title: 'Comments', w: 0 },
         { key: 'photos', title: 'Photos', w: 44 },
       ];
@@ -548,7 +711,7 @@
         cells.serial = [await block(r.serial, { size: 8.5, maxW: cellW(cols[3]), maxLines: 2 })];
         cells.finish = [await block(colorText(r), { size: 8.5, maxW: cellW(cols[4]), maxLines: 3 })];
         cells.services = [await block((r.services || []).join(', '), { size: 8.5, maxW: cellW(cols[5]), maxLines: 3 })];
-        cells.loc = [await block(r.location || '', { size: 8.5, maxW: cellW(cols[6]), maxLines: 4 })];
+        cells.re = [await block(r.reRepair ? 'Yes' : 'No', { size: 8.5, bold: !!r.reRepair, maxW: cellW(cols[6]) })];
         cells.comments = [await block(r.comments || '', { size: 8, maxW: cellW(cols[7]), maxLines: 14, colorCss: '#1c1a22' })];
         cells.photos = [await block(String((r.photoIds || []).length || '—'), { size: 8.5, maxW: cellW(cols[8]) })];
         const cellH = k => cells[k].reduce((s, b) => s + b.height, 0) + (cells[k].length - 1) * 2;
@@ -580,6 +743,6 @@
     init(c) { core = c; },
     render() { render(); },
     // for automated tests
-    _buildXlsx: (r, t) => buildXlsx(r, t), _buildPdf: (l) => buildPdf(l, stats(l)), _A: A, _filtered: filtered,
+    _buildXlsx: (r, t) => buildXlsx(r, t), _workOrderRows: workOrderRows, _workOrderFileName: workOrderFileName, _dialCode: dialCode, _resolveCode: resolveCode, _buildPdf: (l) => buildPdf(l, stats(l)), _A: A, _filtered: filtered,
   };
 })();

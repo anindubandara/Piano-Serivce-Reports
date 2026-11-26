@@ -1,5 +1,7 @@
 # Piano Service Reports
 
+> **Updating from the earlier version?** Jump to [Upgrading an existing setup](#upgrading-an-existing-setup).
+
 A small web app for technicians to submit piano service reports from their phone or computer. It installs like an app, works offline, and everything lands in **one Google Sheet** that you own, with photos in Google Drive and an email to you for every new report.
 
 ```
@@ -8,7 +10,7 @@ piano-service-reports/
 ├── admin.js                         ← admin dashboard, PDF report + Excel export
 ├── vendor/                          ← PDF and Excel libraries (pdf-lib, JSZip — MIT licence)
 ├── config.js                        ← the ONLY file you edit (paste your script URL)
-├── models.js                        ← list of piano models for typing suggestions
+├── models.js                        ← piano models + official YRMS product codes (from the YRMS product list)
 ├── sw.js, manifest.webmanifest      ← make it installable + offline
 ├── icons/
 └── apps-script/Code.gs              ← paste into Google Apps Script (the "server")
@@ -35,14 +37,16 @@ piano-service-reports/
 
 On the **Technicians** tab, add one row per person:
 
-| Technician ID | PIN | Name | Country | Company / Distributor | Active | Role | Notes |
-|---|---|---|---|---|---|---|---|
-| ADMIN01 | (password) | Anindu Bandara | UAE | Yamaha Music Gulf | ☑ | Admin | |
-| TECH001 | 4821 | Sample Technician | UAE | Yamaha Music Gulf | ☑ | Technician | |
+| Technician ID | PIN | Name | Country | Company / Distributor | Active | Role | Service Center Name | Distributor Code | Notes |
+|---|---|---|---|---|---|---|---|---|---|
+| ADMIN01 | (password) | Anindu Bandara | UAE | Yamaha Music Gulf | ☑ | Admin | | | |
+| THOM01 | 2468 | Sudhimon Manikuttan | UAE | Thomsun Trading Establishment | ☑ | Technician | Thomsun Service Center | (YRMS code) | |
 
 - **ID**: anything unique, e.g. `UZ-SHOWPRO-01`. Letters are matched regardless of upper or lower case.
 - **PIN**: 4–6 digits for technicians (leading zeros are kept). For admins, use a longer password with letters and numbers.
 - **Role**: `Technician` (submits reports) or `Admin` (sees everyone's reports and can download the PDF and Excel). You can make more than one admin.
+- **Country**: write it in full (e.g. `UAE`, `South Africa`, `Uzbekistan`). It's used for the Customer Country Code in the work-system file.
+- **Service Center Name / Distributor Code**: exactly as YRMS expects them (e.g. `Take Note` / `TUNI`). They go into every work-system row for that technician's reports.
 - **Active**: untick to lock someone out immediately. Their past reports stay in the sheet.
 - Name, country and company are filled into each of their reports automatically.
 - To reset a PIN, change it here and tell the technician.
@@ -81,12 +85,31 @@ Technicians need to be online the first time they log in. After that, the app op
 
 ---
 
+## What technicians fill in
+
+Piano model (typing "u1j" or "c3x" shows suggestions such as U1J, C3X, GB1K SC3, DC3X ENPRO), serial number, color (Polished Ebony, Polished White, or Other Special Finish with a dropdown of the finishes that model comes in, e.g. PM – Polished Mahogany), service date, services done, re-repair Yes/No, optional comments and up to 3 photos. Their name, country and company are added automatically. Customer and location details are not collected.
+
+Technicians never see the long YRMS codes. The admin work-system download converts **model + color** into the official product code, e.g. C3X + Polished White → `C3 PWH//X.LZ.WITH BENCH`.
+
+### Choosing which official code is used (Product Codes tab)
+
+Many models have several YRMS codes for the same finish (AZ / LZ market codes). The app picks one automatically. To use a different code, add a row on the **Product Codes** tab of the Google Sheet:
+
+| Model | Finish Code | Product Code |
+|---|---|---|
+| U1J | PE | U1J PE//LZ WITH BENCH |
+
+Finish codes: PE (ebony), PWH (white), PM, PAW, SAW, PDAW, PBIV, SDW and so on. Leave Finish Code empty to use that code for every finish of the model. You can also add rows for models that aren't in the product list (e.g. older pianos), and the export will use them. Changes apply the next time you press **Refresh data** on the dashboard.
+
 ## Admin dashboard
 
 Log in on the normal login page with your admin ID and password. Instead of the technician screen you get:
 
 - **Filters**: date range, country, technician, service type, free-text search, and an option to include deleted reports. The totals and the report list update as you filter.
 - **Download PDF report**: a printable A4 landscape report of whatever is filtered. Page 1 is a summary (totals, services, reports per month, by country, by technician, most serviced models), followed by a table of every report. Very long comments are shortened in the PDF; the full text is in the Excel file.
+- **Download for work system**: the YRMS *Standardized Work Orders* file (same 29 columns, sheet name, text cells and DD/MM/YYYY dates as your template), ready to upload. It uses the filtered reports and always leaves out deleted ones, so filter by month first. The file is named like `Standardized_Work_Orders_Nov_2026.xlsx`. Before downloading it warns you about anything that needs fixing, e.g. a technician without a Distributor Code.
+
+  How each column is filled: Job Id 1, 2, 3… · Serial Number from the report · Product Code converted from model + color · WARRANTY `No` · RE-REPAIR from the report · STATUS `Closed` · Repair In Date and Job Done Date = service date · Issue Reported `Undefined` · Problem Found = comments · Action Taken = services · Customer Name `N/A` · email `test@test.com` · country code from the technician's country · phone `123456789` · Sale Date and parts blank · charges `0` · Service Center Name and Distributor Code from the Technicians tab.
 - **Download Excel (raw data)**: an .xlsx file with every field of the filtered reports (one row each, with filters and frozen headers), plus a Technicians tab (PINs are never included).
 - Tap any report to see its full details and open its photos in Google Drive. Only you, as the sheet owner, can open the photo links.
 - **Submit a report myself** and **Open Google Sheet** shortcuts.
@@ -99,7 +122,7 @@ The admin dashboard needs an internet connection to load the latest data. If you
 - **Photos** are in the Drive folder, named `date_techID_model_serial_…jpg`. Links are also in the Photo 1–3 columns.
 - **Deleted reports** aren't erased. Their Status changes to `Deleted` and they disappear from the technician's app. Filter Status = Active for clean numbers.
 - **Edits**: when a technician edits a report, the row updates and **Last Edited** is set. To also get emails for edits, set `EMAIL_ON_EDIT: true` in `Code.gs` (then redeploy, see below).
-- **Model suggestions**: to add models, edit the lists in `models.js` and upload the file to GitHub.
+- **Product codes**: `models.js` is built from the YRMS product list (PIANO_PRODUCTS.csv, Nov 2026). For a new or missing code, the quickest fix is a row on the Product Codes tab; for a big change to the YRMS list, send me the new CSV and I'll regenerate `models.js`.
 
 ### Changing the script later (important)
 
@@ -115,3 +138,19 @@ Changes to the app files on GitHub reach technicians automatically the next time
 - **Storage:** photos are resized on the phone to about 200–400 KB each, so a free account's 15 GB holds tens of thousands of reports.
 - **Speed:** each submission takes a few seconds (Google Apps Script isn't instant). With photos on slow mobile data, allow up to ~30 seconds. The app shows "Sending…" and keeps the report safe until it's confirmed.
 - **Security:** ID + PIN is a light login, suited to keeping data tidy and knowing who sent what. It isn't designed for sensitive personal data. Wrong PINs are locked out for 15 minutes after 8 attempts. Each technician can only see, edit or delete their own reports.
+
+---
+
+## Upgrading an existing setup
+
+For when you already have the earlier version running. Your existing reports, technicians and passwords are kept.
+
+1. **Update the Google script.** In your sheet open **Extensions → Apps Script**, select everything in `Code.gs`, paste in the new `apps-script/Code.gs`, and click **Save**.
+2. **Run setup once** (function dropdown → `setup` → **Run**). It's safe: nothing is deleted. It adds the new columns (**Re-repair** on the Reports tab, **Service Center Name** and **Distributor Code** on the Technicians tab) and a new **Product Codes** tab. It won't show a new admin password.
+3. **Publish the new script version:** **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. The URL stays the same.
+4. **Fill in Service Center Name and Distributor Code** for each technician on the Technicians tab.
+5. **Delete the old "Location / Customer" column** on the Reports tab (right-click the column header → Delete column). The app no longer uses it, and deleting it removes any customer details collected before.
+6. **Upload the new app files to GitHub, but NOT `config.js`.** Your `config.js` on GitHub holds your script URL; the one in this zip is blank, and uploading it would switch the app back to demo mode. Files to upload: `index.html`, `app.js`, `admin.js`, `styles.css`, `models.js`, `sw.js`, `README.md` and the `icons` folder. If you upload `config.js` by mistake, just paste your URL back in.
+7. Open the app and refresh it (on phones, close and reopen it). Technicians get the new version automatically the next time they open it online.
+
+Older reports (e.g. "Yamaha U1") convert normally, because the "Yamaha" prefix is ignored. Before downloading, the work-system file warns you about any report it can't convert, such as a model that isn't in the list or a free-typed finish. Fix those with a row on the Product Codes tab.

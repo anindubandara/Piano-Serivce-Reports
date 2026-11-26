@@ -8,7 +8,7 @@
   const CFG = window.APP_CONFIG || {};
   const DEMO = !CFG.API_URL;
   const MAX_PHOTOS = CFG.MAX_PHOTOS || 3;
-  const MODELS = window.PIANO_MODELS || [];
+  const CATALOG = window.PIANO_CATALOG || { models: {}, codes: [], finishLabels: {} };
 
   const COLORS = [
     { value: 'PE', label: 'Polished Ebony (PE)' },
@@ -161,8 +161,8 @@
     await new Promise(r => setTimeout(r, 350));
     if (!navigator.onLine) throw new NetworkError('You are offline');
     const techs = {
-      DEMO01: { pin: '1234', name: 'Demo Technician', country: 'UAE', company: 'Demo Dealer', role: 'technician' },
-      ADMIN: { pin: 'admin', name: 'Demo Admin', country: 'UAE', company: 'Yamaha Music Gulf', role: 'admin' },
+      DEMO01: { pin: '1234', name: 'Demo Technician', country: 'UAE', company: 'Demo Dealer', role: 'technician', serviceCenter: 'Demo Service Center', distributorCode: 'DEMO' },
+      ADMIN: { pin: 'admin', name: 'Demo Admin', country: 'UAE', company: 'Yamaha Music Gulf', role: 'admin', serviceCenter: 'Yamaha Music Gulf', distributorCode: 'YMG' },
     };
     const techId = String(body.techId || '').toUpperCase();
     const t = techs[techId];
@@ -180,7 +180,7 @@
         return { ok: true, technician: { techId, name: t.name, country: t.country, company: t.company, role: t.role } };
       case 'admin_list':
         if (t.role !== 'admin') throw new ApiError('This page is for admins only.', 'FORBIDDEN');
-        return { ok: true, sheetUrl: '', technicians: Object.entries(techs).map(([id, x]) => ({ techId: id, name: x.name, country: x.country, company: x.company, active: true, role: x.role === 'admin' ? 'Admin' : 'Technician' })),
+        return { ok: true, sheetUrl: '', codeOverrides: [], technicians: Object.entries(techs).map(([id, x]) => ({ techId: id, name: x.name, country: x.country, company: x.company, active: true, role: x.role === 'admin' ? 'Admin' : 'Technician', serviceCenter: x.serviceCenter, distributorCode: x.distributorCode })),
           reports: reports.map(r => Object.assign({}, r, { status: r.deleted ? 'Deleted' : 'Active', photoUrls: [] })) };
       case 'list':
         return { ok: true, reports: reports.filter(r => r.techId === techId && !r.deleted) };
@@ -411,10 +411,11 @@
   }
 
   // ------------------------------------------------------------------
-  // Model matching
+  // Model matching (simple model names from models.js, e.g. "U1J", "C3X", "GB1K SC3")
   // ------------------------------------------------------------------
-  const norm = s => String(s || '').toLowerCase().replace(/yamaha|b[öo]sendorfer|boesendorfer/g, '').replace(/[^a-z0-9]/g, '');
-  const MODEL_INDEX = MODELS.map((m, i) => ({ ...m, n: norm(m.model), i }));
+  const norm = s => String(s || '').toLowerCase().replace(/yamaha/g, '').replace(/[^a-z0-9]/g, '');
+  const MODEL_INDEX = Object.keys(CATALOG.models).map((label, i) => ({ label, i, n: norm(label), kind: CATALOG.models[label].kind }));
+  const MODEL_BY_NORM = new Map(MODEL_INDEX.map(m => [m.n, m]));
   // Edit distance that also counts swapped neighbours ("CX3" vs "C3X") as one typo
   function lev(a, b) {
     if (a === b) return 0;
@@ -431,55 +432,46 @@
     }
     return d[m][n];
   }
-  function suggestModels(q, limit = 6) {
+  function suggestModels(q, limit = 10) {
     const qn = norm(q);
     if (!qn) return [];
     const scored = [];
     for (const m of MODEL_INDEX) {
       let s = null;
       if (m.n === qn) s = 0;
-      else if (m.n.startsWith(qn)) s = 1 + (m.n.length - qn.length) * 0.01;
-      else if (qn.length >= 2 && m.n.includes(qn)) s = 2;
-      else if (qn.length >= 2) {
-        const d = lev(qn, m.n.slice(0, Math.max(qn.length, 2)));
-        if (d === 1) s = 3 + lev(qn, m.n) * 0.01;
-      }
+      else if (m.n.startsWith(qn)) s = 1 + m.n.length * 0.01;
+      else if (qn.length >= 2 && m.n.includes(qn)) s = 2 + m.n.length * 0.01;
+      else if (qn.length >= 2 && lev(qn, m.n.slice(0, qn.length)) === 1) s = 3 + m.n.length * 0.01;
       if (s != null) scored.push({ m, s });
     }
-    scored.sort((a, b) => a.s - b.s || a.m.i - b.m.i);
+    scored.sort((a, b) => a.s - b.s || a.m.label.localeCompare(b.m.label));
     return scored.slice(0, limit).map(x => x.m);
   }
-  // After typing: exact (ignoring spaces/case) → canonical name; otherwise a "did you mean" candidate
+  // exact (ignoring case/spaces) → canonical name; otherwise a "did you mean" candidate
   function checkModel(value) {
     const qn = norm(value);
     if (!qn) return { status: 'empty' };
-    const exact = MODEL_INDEX.find(m => m.n === qn);
+    const exact = MODEL_BY_NORM.get(qn);
     if (exact) return { status: 'exact', model: exact };
-    // A known model followed by a space and extras (e.g. "U1 Silent", "C3X PE") is fine as typed
-    const parts = String(value).toLowerCase().replace(/yamaha|b[öo]sendorfer|boesendorfer/g, '').trim().split(/\s+/);
-    for (let k = parts.length - 1; k >= 1; k--) {
-      const head = norm(parts.slice(0, k).join(''));
-      if (head && MODEL_INDEX.some(m => m.n === head)) return { status: 'ok' };
-    }
     let best = null, bestD = Infinity;
     const rank = m => (m.n[0] === qn[0] ? 0 : 10) + Math.abs(m.n.length - qn.length);
     for (const m of MODEL_INDEX) {
       const d = lev(qn, m.n);
-      if (d < bestD || (d === bestD && best && (rank(m) < rank(best) || (rank(m) === rank(best) && m.i < best.i)))) { best = m; bestD = d; }
+      if (d < bestD || (d === bestD && best && rank(m) < rank(best))) { best = m; bestD = d; }
     }
     const allowed = qn.length <= 3 ? 1 : 2;
     if (best && bestD <= allowed) return { status: 'suggest', model: best };
     return { status: 'unknown' };
   }
-  function modelKind(m) {
-    const s = m.model.toUpperCase();
-    if (/(SH\d|SC\d|SE\d)/.test(s)) return 'Silent';
-    if (/TA\d/.test(s)) return 'TransAcoustic';
-    if (/EN(ST|PRO)/.test(s) || /^D(C|G|S|U|Y)/.test(s)) return 'Disklavier';
-    if (m.brand !== 'Yamaha') return '';
-    if (/^(G|C|S|CF|GB|GC|GA|GH)/.test(s) && !/^C1(0|1)\d/.test(s)) return 'Grand';
-    return 'Upright';
+  function modelKind(m) { return m.kind || ''; }
+  // Finishes for the "Other Special Finish" dropdown (PE and PWH have their own colour options)
+  function finishOptions(modelName) {
+    const m = MODEL_BY_NORM.get(norm(modelName));
+    const all = Object.keys(CATALOG.finishLabels);
+    const codes = m ? Object.keys(CATALOG.models[m.label].finishes).filter(Boolean) : all;
+    return codes.filter(c => c !== 'PE' && c !== 'PWH' && all.includes(c));
   }
+  const finishText = code => (CATALOG.finishLabels[code] ? `${code} – ${CATALOG.finishLabels[code]}` : code);
 
   // ------------------------------------------------------------------
   // Router
@@ -530,12 +522,61 @@
     if (!pill) return;
     const n = state.outbox.length;
     const errors = state.outbox.filter(i => i.error).length;
-    pill.className = 'sync-pill';
-    if (busy || syncPromise) { pill.textContent = 'Sending…'; pill.classList.add('pending'); }
-    else if (!navigator.onLine) { pill.textContent = n ? `Offline · ${n} waiting` : 'Offline'; pill.classList.add('offline'); }
-    else if (errors) { pill.textContent = `${errors} not sent`; pill.classList.add('error'); }
-    else if (n) { pill.textContent = `${n} waiting`; pill.classList.add('pending'); }
-    else pill.textContent = 'All sent';
+    let text, cls = '';
+    if (busy || syncPromise) { text = 'Sending…'; cls = 'pending'; }
+    else if (!navigator.onLine) { text = n ? `Offline · ${n} waiting` : 'Offline'; cls = 'offline'; }
+    else if (errors) { text = `${errors} not sent`; cls = 'error'; }
+    else if (n) { text = `${n} waiting`; cls = 'pending'; }
+    else { text = 'All sent'; cls = 'ok'; }
+    pill.className = 'sync-pill ' + cls;
+    pill.setAttribute('aria-label', text);
+    pill.replaceChildren(h('span', { class: 'pill-text', text }));
+  }
+
+
+  // Static artwork (no user data), so innerHTML is safe here
+  const LOGO_SVG = `<svg viewBox="0 0 120 120" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <linearGradient id="lg-bg" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#8b5cf6"/><stop offset=".55" stop-color="#4c1d95"/><stop offset="1" stop-color="#2a1052"/>
+      </linearGradient>
+      <radialGradient id="lg-glow" cx=".85" cy=".1" r=".75">
+        <stop offset="0" stop-color="#f472b6" stop-opacity=".85"/><stop offset=".6" stop-color="#f472b6" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="lg-glow2" cx=".1" cy="1" r=".7">
+        <stop offset="0" stop-color="#22d3ee" stop-opacity=".45"/><stop offset=".7" stop-color="#22d3ee" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="lg-key" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e6dcff"/>
+      </linearGradient>
+      <linearGradient id="lg-black" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#2b2140"/><stop offset="1" stop-color="#0d0918"/>
+      </linearGradient>
+      <linearGradient id="lg-shine" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+      </linearGradient>
+    </defs>
+    <rect x="4" y="4" width="112" height="112" rx="32" fill="url(#lg-bg)"/>
+    <rect x="4" y="4" width="112" height="112" rx="32" fill="url(#lg-glow)"/>
+    <rect x="4" y="4" width="112" height="112" rx="32" fill="url(#lg-glow2)"/>
+    <path d="M36 10h48a32 32 0 0 1 28 18H8a32 32 0 0 1 28-18z" fill="url(#lg-shine)"/>
+    <g transform="translate(25 40)">
+      <rect x="0" y="0" width="70" height="46" rx="9" fill="#1a1030" opacity=".35" transform="translate(0 4)"/>
+      <rect x="0" y="0" width="16" height="46" rx="5" fill="url(#lg-key)"/>
+      <rect x="18" y="0" width="16" height="46" rx="5" fill="url(#lg-key)"/>
+      <rect x="36" y="0" width="16" height="46" rx="5" fill="url(#lg-key)"/>
+      <rect x="54" y="0" width="16" height="46" rx="5" fill="url(#lg-key)"/>
+      <rect x="11" y="-1" width="10" height="27" rx="3.5" fill="url(#lg-black)"/>
+      <rect x="29" y="-1" width="10" height="27" rx="3.5" fill="url(#lg-black)"/>
+      <rect x="47" y="-1" width="10" height="27" rx="3.5" fill="url(#lg-black)"/>
+    </g>
+    <path d="M92 22a12 12 0 0 1 0 17M98 16a20 20 0 0 1 0 29" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="3" stroke-linecap="round"/>
+    <path d="M22 98l2.2-5.2L29.4 90.6 24.2 88.4 22 83.2 19.8 88.4 14.6 90.6 19.8 92.8z" fill="#fff" opacity=".9"/>
+  </svg>`;
+  function loginLogo() {
+    const wrap = h('div', { class: 'login-logo', 'aria-hidden': 'true' });
+    wrap.innerHTML = LOGO_SVG;
+    return wrap;
   }
 
   function renderLogin() {
@@ -570,7 +611,7 @@
       }
     });
     render(h('div', { class: 'login-wrap' },
-      h('div', { class: 'login-logo', 'aria-hidden': 'true' }),
+      loginLogo(),
       h('h1', { text: CFG.APP_NAME || 'Piano Service Reports' }),
       h('p', { class: 'sub', text: 'Log in with the Technician ID and PIN you were given.' }),
       form,
@@ -602,11 +643,11 @@
     const s = state.session;
     const list = mergedReports();
     const q = state.search.trim().toLowerCase();
-    const shown = q ? list.filter(r => [r.model, r.serial, r.location, r.comments, colorText(r), (r.services || []).join(' ')].join(' ').toLowerCase().includes(q)) : list;
+    const shown = q ? list.filter(r => [r.model, r.serial, r.comments, colorText(r), (r.services || []).join(' ')].join(' ').toLowerCase().includes(q)) : list;
     const errored = state.outbox.filter(i => i.error);
     const waiting = state.outbox.length;
 
-    const searchIn = h('input', { class: 'input search', type: 'search', placeholder: 'Search model, serial, location…', value: state.search, 'aria-label': 'Search reports' });
+    const searchIn = h('input', { class: 'input search', type: 'search', placeholder: 'Search model, serial, comments…', value: state.search, 'aria-label': 'Search reports' });
     searchIn.addEventListener('input', () => { state.search = searchIn.value; const pos = searchIn.selectionStart; renderHome(); const n = $('.search'); n.focus(); n.setSelectionRange(pos, pos); });
 
     let statusLine = '';
@@ -646,7 +687,7 @@
     const nPhotos = r.photoCount != null ? r.photoCount : (r.photoIds || []).length;
     return h('li', null, h('button', { class: 'report-item' + (r.pending === 'delete' ? ' is-deleting' : ''), type: 'button', onclick: () => go('detail', r.reportId) },
       h('div', { class: 'ri-top' }, h('span', { class: 'ri-model', text: r.model }), h('span', { class: 'ri-date', text: fmtDate(r.serviceDate) })),
-      h('div', { class: 'ri-meta', text: [`S/N ${r.serial}`, colorText(r), r.location, nPhotos ? `${nPhotos} photo${nPhotos > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') }),
+      h('div', { class: 'ri-meta', text: [`S/N ${r.serial}`, colorText(r), r.reRepair ? 'Re-repair' : '', nPhotos ? `${nPhotos} photo${nPhotos > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') }),
       h('div', { class: 'chips' }, chips)));
   }
 
@@ -664,7 +705,7 @@
     const rows = [
       ['Piano model', r.model], ['Serial number', r.serial], ['Color / finish', colorText(r)],
       ['Service date', fmtDate(r.serviceDate)], ['Service provided', (r.services || []).join(', ')],
-      ['Location / customer', r.location || '—'], ['Comments', r.comments || '—'],
+      ['Re-repair', r.reRepair ? 'Yes' : 'No'], ['Comments', r.comments || '—'],
       ['Technician', `${r.techName || s.name} (${r.techId || s.techId})`],
       ['Submitted', r.submittedAt ? fmtDateTime(r.submittedAt) : 'Not sent yet'],
     ];
@@ -736,11 +777,11 @@
     const errEl = key => (errs[key] = h('div', { class: 'error-msg', hidden: true }));
 
     // Model
-    const modelIn = h('input', { class: 'input', id: 'f-model', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder: 'Start typing, e.g. U1, C3X, GB1K', value: r.model || '', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': 'ac-list' });
+    const modelIn = h('input', { class: 'input', id: 'f-model', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder: 'Start typing, e.g. U1J, C3X, GB1K', value: r.model || '', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': 'ac-list' });
     const acList = h('ul', { class: 'ac-list', id: 'ac-list', role: 'listbox', hidden: true });
     const dym = h('div', { class: 'dym', hidden: true });
     let acItems = [], acIdx = -1;
-    const pick = m => { modelIn.value = m.label; closeAc(); dym.hidden = true; clearErr('model'); };
+    const pick = m => { modelIn.value = m.label; closeAc(); dym.hidden = true; clearErr('model'); refreshFinishes(); };
     const closeAc = () => { acList.hidden = true; modelIn.setAttribute('aria-expanded', 'false'); acIdx = -1; };
     const renderAc = () => {
       acItems = suggestModels(modelIn.value);
@@ -765,13 +806,14 @@
     const runModelCheck = () => {
       const c = checkModel(modelIn.value);
       dym.hidden = true;
-      if (c.status === 'exact') modelIn.value = c.model.label;
+      if (c.status === 'exact') { if (modelIn.value !== c.model.label) modelIn.value = c.model.label; }
       else if (c.status === 'suggest') {
         dym.replaceChildren(h('span', null, 'Did you mean ', h('b', { text: c.model.label }), '?'),
           h('button', { type: 'button', text: 'Use this', onclick: () => pick(c.model) }),
           h('button', { type: 'button', text: 'Keep mine', onclick: () => { dym.hidden = true; } }));
         dym.hidden = false;
       }
+      refreshFinishes();
     };
     modelIn.addEventListener('blur', () => setTimeout(() => { closeAc(); runModelCheck(); }, 120));
 
@@ -787,12 +829,35 @@
     const colorSel = h('select', { class: 'select', id: 'f-color' },
       h('option', { value: '', text: 'Select color…' }),
       COLORS.map(c => h('option', { value: c.value, text: c.label, selected: r.color === c.value })));
-    const finishIn = h('input', { class: 'input', id: 'f-finish', placeholder: 'e.g. Satin Ebony, Polished Mahogany, American Walnut', value: r.specialFinish || '', maxlength: '80' });
-    const finishField = h('label', { class: 'field', hidden: r.color !== 'OTHER' },
-      h('span', { class: 'label' }, 'Finish name', h('span', { class: 'req', text: '*' })), finishIn, errEl('finish'));
+    // "Other Special Finish": pick a real finish (filtered by model), or type one as a last resort
+    const OTHER_TYPED = '__typed';
+    const finishSel = h('select', { class: 'select', id: 'f-finish-sel' });
+    const finishIn = h('input', { class: 'input', id: 'f-finish', placeholder: 'Type the finish', maxlength: '80', hidden: true });
+    const finishField = h('div', { class: 'field', hidden: r.color !== 'OTHER' },
+      h('label', { class: 'label', for: 'f-finish-sel' }, 'Finish', h('span', { class: 'req', text: '*' })), finishSel, finishIn, errEl('finish'));
+    function refreshFinishes() {
+      const keep = finishSel.value || '';
+      const opts = finishOptions(modelIn.value);
+      finishSel.replaceChildren(
+        h('option', { value: '', text: 'Select finish…' }),
+        ...opts.map(code => h('option', { value: finishText(code), text: finishText(code) })),
+        h('option', { value: OTHER_TYPED, text: 'Something else (type it)' }));
+      if (keep && [...finishSel.options].some(o => o.value === keep)) finishSel.value = keep;
+      finishIn.hidden = finishSel.value !== OTHER_TYPED;
+    }
+    refreshFinishes();
+    if (r.specialFinish) {
+      if ([...finishSel.options].some(o => o.value === r.specialFinish)) finishSel.value = r.specialFinish;
+      else { finishSel.value = OTHER_TYPED; finishIn.value = r.specialFinish; finishIn.hidden = false; }
+    }
+    finishSel.addEventListener('change', () => {
+      finishIn.hidden = finishSel.value !== OTHER_TYPED;
+      if (!finishIn.hidden) finishIn.focus();
+      clearErr('finish');
+    });
     colorSel.addEventListener('change', () => {
       finishField.hidden = colorSel.value !== 'OTHER';
-      if (!finishField.hidden) finishIn.focus();
+      if (!finishField.hidden) { refreshFinishes(); finishSel.focus(); }
       clearErr('color');
     });
 
@@ -804,8 +869,14 @@
     const svcWrap = h('div', { class: 'checks' }, SERVICES.map(sv =>
       h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'services', value: sv, checked: (r.services || []).includes(sv), onchange: () => clearErr('services') }), sv)));
 
-    // Location, comments
-    const locIn = h('input', { class: 'input', id: 'f-loc', placeholder: 'e.g. Dubai Opera, or customer name', value: r.location || '', maxlength: '150' });
+    // Re-repair
+    const rrYes = h('input', { type: 'radio', name: 'rerepair', value: 'yes', checked: r.reRepair === true });
+    const rrNo = h('input', { type: 'radio', name: 'rerepair', value: 'no', checked: r.reRepair !== true });
+    const rrWrap = h('div', { class: 'checks two' },
+      h('label', { class: 'check' }, rrNo, 'No'),
+      h('label', { class: 'check' }, rrYes, 'Yes'));
+
+    // Comments
     const comIn = h('textarea', { class: 'textarea', id: 'f-comments', placeholder: 'Anything worth noting: condition, parts replaced, follow-up needed…', maxlength: '5000' });
     comIn.value = r.comments || '';
 
@@ -856,6 +927,7 @@
       const el = errs[key]; if (el) el.hidden = true;
       const map = { model: modelIn, serial: serialIn, color: colorSel, finish: finishIn, date: dateIn };
       if (map[key]) map[key].removeAttribute('aria-invalid');
+      if (key === 'finish') finishSel.removeAttribute('aria-invalid');
       if (key === 'services') svcWrap.classList.remove('invalid');
       formErr.hidden = true;
     }
@@ -877,7 +949,7 @@
       finishField,
       h('label', { class: 'field' }, h('span', { class: 'label' }, 'Service date', h('span', { class: 'req', text: '*' })), dateIn, errEl('date')),
       h('fieldset', null, h('legend', { class: 'label' }, 'Service provided', h('span', { class: 'req', text: '*' }), h('span', { class: 'opt', text: 'select all that apply' })), svcWrap, errEl('services')),
-      h('label', { class: 'field' }, h('span', { class: 'label' }, 'Location / customer', h('span', { class: 'opt', text: 'optional' })), locIn),
+      h('fieldset', null, h('legend', { class: 'label' }, 'Re-repair?', h('span', { class: 'opt', text: 'was this piano repaired before for the same problem?' })), rrWrap),
       h('label', { class: 'field' }, h('span', { class: 'label' }, 'Comments', h('span', { class: 'opt', text: 'optional' })), comIn),
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Pictures', h('span', { class: 'opt', text: `optional · up to ${MAX_PHOTOS}` })), photoGrid, photoBtns, photoHint, camIn, galIn),
       formErr,
@@ -895,10 +967,10 @@
         model: modelIn.value.trim(),
         serial: serialIn.value.trim(),
         color: colorSel.value,
-        specialFinish: colorSel.value === 'OTHER' ? finishIn.value.trim() : '',
+        specialFinish: colorSel.value === 'OTHER' ? (finishSel.value === OTHER_TYPED ? finishIn.value.trim() : finishSel.value) : '',
         serviceDate: dateIn.value,
         services: [...svcWrap.querySelectorAll('input:checked')].map(i => i.value),
-        location: locIn.value.trim(),
+        reRepair: rrYes.checked,
         comments: comIn.value.trim(),
       };
       let first = null;
@@ -906,7 +978,7 @@
       if (!data.model) fail('model', 'Enter the piano model.', modelIn);
       if (!data.serial) fail('serial', 'Enter the serial number.', serialIn);
       if (!data.color) fail('color', 'Select the color.', colorSel);
-      if (data.color === 'OTHER' && !data.specialFinish) fail('finish', 'Type the finish name.', finishIn);
+      if (data.color === 'OTHER' && !data.specialFinish) fail('finish', finishSel.value === OTHER_TYPED ? 'Type the finish.' : 'Select the finish.', finishSel.value === OTHER_TYPED ? finishIn : finishSel);
       if (!data.serviceDate) fail('date', 'Pick the service date.', dateIn);
       else if (data.serviceDate > todayStr()) fail('date', 'The service date cannot be in the future.', dateIn);
       if (!data.services.length) { fail('services', 'Select at least one service.'); svcWrap.classList.add('invalid'); }

@@ -1,6 +1,6 @@
 // Service worker: lets the app open with no internet.
 // Strategy: network first (so updates on GitHub show up straight away), cached copy when offline.
-const CACHE = 'psr-shell-v2';
+const CACHE = 'psr-shell-v3';
 const SHELL = [
   './',
   './index.html',
