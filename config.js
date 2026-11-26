@@ -7,7 +7,7 @@ window.APP_CONFIG = {
   // https://script.google.com/macros/s/AKfy..../exec
   // While this is empty the app runs in DEMO MODE: log in with ID DEMO01 and PIN 1234,
   // and reports are only saved on that device.
-  API_URL: '',
+  API_URL: 'https://script.google.com/macros/s/AKfycbzRbzdSU1J3PQndk7NksxM3O1cZ16aQNhcnogNKL-SIUqUbk2EdN_DKpvloDPDk2u32/exec',
 
   APP_NAME: 'Piano Service Reports',
   MAX_PHOTOS: 3,
