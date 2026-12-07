@@ -16,6 +16,8 @@
     { value: 'OTHER', label: 'Other Special Finish' },
   ];
   const SERVICES = ['Tuning', 'Regulation', 'Voicing', 'Repair'];
+  const LOCATIONS = ['Showroom', 'Music School/Institute', 'Customer Residence', 'Rental Company/Rental Piano', 'Other'];
+  const MAX_PARTS = 4; // the work system file has four part slots
 
   // ------------------------------------------------------------------
   // Small DOM helper — all text goes in via textContent, never innerHTML
@@ -51,6 +53,7 @@
   }
   const ICON_PLUS = 'M12 5v14M5 12h14';
   const ICON_CAMERA = 'M4 8h3l2-3h6l2 3h3v11H4z M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z';
+  const ICON_SEARCH = 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M20 20l-4-4';
   const ICON_IMAGE = 'M4 5h16v14H4z M4 16l5-5 4 4 3-3 4 4 M15 9.5a1.5 1.5 0 1 0 0-.01';
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -184,6 +187,10 @@
           reports: reports.map(r => Object.assign({}, r, { status: r.deleted ? 'Deleted' : 'Active', photoUrls: [] })) };
       case 'list':
         return { ok: true, reports: reports.filter(r => r.techId === techId && !r.deleted) };
+      case 'parts': {
+        const version = 'demo-' + DEMO_PARTS.length;
+        return body.have === version ? { ok: true, unchanged: true, version } : { ok: true, parts: DEMO_PARTS, version };
+      }
       case 'get_photos': {
         const r = reports.find(x => x.reportId === body.reportId && x.techId === techId);
         if (!r) throw new ApiError('Report not found', 'NOT_FOUND');
@@ -215,6 +222,31 @@
     }
     throw new ApiError('Unknown action');
   }
+
+  // Sample parts for demo mode only (made-up part numbers)
+  const DEMO_PARTS = [
+    ['DEMO-1001', 'Hammer assembly, bass section', 'U1J, U3J', 'Action'],
+    ['DEMO-1002', 'Hammer assembly, treble section', 'U1J, U3J', 'Action'],
+    ['DEMO-1003', 'Hammer shank', 'U1J, U3J, YUS1', 'Action'],
+    ['DEMO-1004', 'Damper felt, treble', 'U1J, U3J', 'Action'],
+    ['DEMO-1005', 'Damper spring', '', 'Action'],
+    ['DEMO-1006', 'Wippen assembly', 'U1J, U3J', 'Action'],
+    ['DEMO-1007', 'Bridle strap', '', 'Action'],
+    ['DEMO-1008', 'Center pin 1.30 mm (pack of 100)', '', 'Action'],
+    ['DEMO-2001', 'Key front bushing cloth', '', 'Keys'],
+    ['DEMO-2002', 'Key balance hole bushing', '', 'Keys'],
+    ['DEMO-2003', 'Key top, white (natural)', 'C1X-C3X', 'Keys'],
+    ['DEMO-2004', 'Front rail punching, paper 0.1 mm', '', 'Keys'],
+    ['DEMO-3001', 'Grand hammer assembly, full set', 'C1X, C2X, C3X', 'Action'],
+    ['DEMO-3002', 'Repetition spring', 'C1X-C7X', 'Action'],
+    ['DEMO-3003', 'Grand damper felt set', 'C3X', 'Action'],
+    ['DEMO-3004', 'Jack spring', 'C1X-C7X, GB1K', 'Action'],
+    ['DEMO-4001', 'Pedal spring, sostenuto', 'C1X-C7X', 'Pedals'],
+    ['DEMO-4002', 'Pedal felt washer', '', 'Pedals'],
+    ['DEMO-5001', 'Bass string, note A0', 'U1J', 'Strings'],
+    ['DEMO-5002', 'Music wire No. 16 (coil)', '', 'Strings'],
+    ['DEMO-6001', 'Silent unit sensor board', 'U1SH, U1SC3', 'Silent / electronics'],
+  ].map(([pn, d, m, sec]) => ({ pn, d, m, s: sec }));
 
   // ------------------------------------------------------------------
   // Outbox & sync
@@ -474,6 +506,290 @@
   const finishText = code => (CATALOG.finishLabels[code] ? `${code} – ${CATALOG.finishLabels[code]}` : code);
 
   // ------------------------------------------------------------------
+  // Parts registry: cached on the device so search works offline
+  // ------------------------------------------------------------------
+  const parts = { list: [], version: null, at: null, loaded: false, refreshing: null, error: null, idx: null, lastCheck: 0 };
+  const STOP = new Set(['a', 'an', 'the', 'of', 'for', 'and', 'with', 'to', 'in', 'on', 'part', 'parts', 'piano', 'yamaha', 'no']);
+  const SYN = { whippen: 'wippen', wippens: 'wippen', centre: 'center', bushing: 'bush', bushings: 'bush', bushes: 'bush', bridal: 'bridle',
+    colour: 'color', grey: 'gray', felts: 'felt', springs: 'spring', keys: 'key', hammers: 'hammer', dampers: 'damper', strings: 'string',
+    pedals: 'pedal', shanks: 'shank', screws: 'screw', pins: 'pin', jacks: 'jack', flanges: 'flange', punchings: 'punching',
+    buttons: 'button', butts: 'butt', wires: 'wire', assy: 'assembly', ass: 'assembly' };
+  function stem(w) {
+    w = w.toLowerCase();
+    if (SYN[w]) return SYN[w];
+    if (w.length > 4 && w.endsWith('ies')) return w.slice(0, -3) + 'y';
+    if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') && !/\d/.test(w)) return SYN[w.slice(0, -1)] || w.slice(0, -1);
+    return w;
+  }
+  // "5KEY" → "5", "key"; "1.3X10X2000" → "1.3", "x", "10"…
+  const words = t => String(t || '').toLowerCase()
+    .replace(/(\d)([a-z])/g, '$1 $2').replace(/([a-z])(\d)/g, '$1 $2')
+    .split(/[^a-z0-9.]+/).map(w => w.replace(/^\.+|\.+$/g, ''))
+    .filter(w => w && !STOP.has(w)).map(stem);
+  const isNum = w => /^[\d.]+$/.test(w);
+  // Upright or grand, so a grand search doesn't list upright-only parts (and the reverse)
+  function family(modelNorm) {
+    if (!modelNorm) return '';
+    const m = MODEL_BY_NORM.get(modelNorm);
+    const kind = m ? String(m.kind || '').toLowerCase() : '';
+    if (/grand/.test(kind)) return 'grand';
+    if (/upright/.test(kind)) return 'upright';
+    if (/^(c\d|gc|gb|g\d|s\d|cf|a1|dc|dgc|dgb|dc)/.test(modelNorm)) return 'grand';
+    if (/^(u\d|yus|b\d|ju|jx|su|ym|p\d|yu|dyus|du)/.test(modelNorm)) return 'upright';
+    return '';
+  }
+  // "U1J, U3J" / "C1X-C7X" / "C1X to C7X" → normalised model names
+  function parseModels(t) {
+    const out = [];
+    for (const raw of String(t || '').split(/[,;\/\n]+/)) {
+      const piece = raw.trim();
+      if (!piece) continue;
+      const rng = /^([A-Za-z]+)(\d+)([A-Za-z]*)\s*(?:-|–|to)\s*([A-Za-z]+)?(\d+)([A-Za-z]*)$/.exec(piece);
+      if (rng && (!rng[4] || rng[4].toLowerCase() === rng[1].toLowerCase()) && (!rng[6] || !rng[3] || rng[6].toLowerCase() === rng[3].toLowerCase()) && +rng[5] > +rng[2] && +rng[5] - +rng[2] < 15) {
+        for (let n = +rng[2]; n <= +rng[5]; n++) out.push(norm(rng[1] + n + (rng[3] || rng[6] || '')));
+      } else out.push(norm(piece));
+    }
+    return [...new Set(out.filter(Boolean))];
+  }
+  // a fits b when they are the same, or one is the other plus letters ("U1" ↔ "U1J", but not "U1" ↔ "U10")
+  const modelFits = (a, b) => a === b || (a.startsWith(b) && !/^\d/.test(a.slice(b.length))) || (b.startsWith(a) && !/^\d/.test(b.slice(a.length)));
+  function buildPartsIndex() {
+    const vocab = new Map(); // word → Map(part index → weight)
+    const items = parts.list.map((p, i) => {
+      // the part's name counts most, then its remarks (after " — "), then the section name
+      const d = String(p.d || '');
+      const cut = d.indexOf(' — ');
+      const name = cut >= 0 ? d.slice(0, cut) : d, rest = cut >= 0 ? d.slice(cut + 3) : '';
+      const w = new Map();
+      const put = (txt, wt) => { for (const x of words(txt)) if ((w.get(x) || 0) < wt) w.set(x, wt); };
+      put(p.s, 0.35); put(rest, 0.6); put(name, 1);
+      for (const [x, wt] of w) { if (!vocab.has(x)) vocab.set(x, new Map()); vocab.get(x).set(i, wt); }
+      const sec = String(p.s || '').toLowerCase();
+      return { p, i, pnN: norm(p.pn), models: parseModels(p.m), fam: /^upright/.test(sec) ? 'upright' : /^grand/.test(sec) ? 'grand' : '' };
+    });
+    parts.idx = { items, vocab };
+  }
+  function setParts(list, version, at) {
+    parts.list = Array.isArray(list) ? list : []; parts.version = version || null; parts.at = at || null; parts.loaded = true;
+    buildPartsIndex();
+  }
+  async function loadPartsCache() {
+    if (parts.loaded) return;
+    const c = await kv.get('parts_cache').catch(() => null);
+    if (c && !parts.loaded) setParts(c.parts, c.version, c.at); else parts.loaded = true;
+    if (!parts.idx) buildPartsIndex();
+  }
+  // Ask the server for the parts list; only downloads it when it has changed
+  function refreshParts({ force = false } = {}) {
+    if (parts.refreshing) return parts.refreshing;
+    if (!state.session || (!DEMO && !navigator.onLine)) return Promise.resolve(false);
+    if (!force && Date.now() - parts.lastCheck < 10 * 60 * 1000) return Promise.resolve(false);
+    parts.refreshing = (async () => {
+      try {
+        await loadPartsCache();
+        const res = await callApi('parts', { have: parts.version || '' });
+        parts.lastCheck = Date.now(); parts.error = null;
+        const at = new Date().toISOString();
+        if (res.unchanged) { parts.at = at; kv.set('parts_cache', { parts: parts.list, version: parts.version, at }).catch(() => {}); return false; }
+        setParts(res.parts, res.version, at);
+        await kv.set('parts_cache', { parts: parts.list, version: parts.version, at }).catch(() => {});
+        return true;
+      } catch (e) {
+        parts.error = e instanceof NetworkError ? 'offline' : e.message;
+        if (e.code === 'AUTH' || e.code === 'INACTIVE') handleAuthFailure(e);
+        return false;
+      } finally { parts.refreshing = null; }
+    })();
+    return parts.refreshing;
+  }
+  // Match each typed word against the words used in part descriptions (typo tolerant)
+  function matchWord(t) {
+    const hits = new Map(); // part index → best score for this word
+    const add = (m, sc) => { for (const [i, wt] of m) { const v = sc * wt; if ((hits.get(i) || 0) < v) hits.set(i, v); } };
+    const num = isNum(t);
+    for (const [w, m] of parts.idx.vocab) {
+      let sc = 0;
+      if (w === t) sc = 3;
+      else if (num) continue; // numbers (sizes, key numbers) must match exactly
+      else if (t.length >= 2 && w.startsWith(t) && !isNum(w)) sc = 2.2;
+      else if (t.length >= 4 && w.includes(t)) sc = 1.6;
+      if (sc) add(m, sc);
+    }
+    // Typos only when the word matched nothing real ("spring" must not also find "string")
+    if (!hits.size && !num && t.length >= 4) {
+      for (const [w, m] of parts.idx.vocab) {
+        if (Math.abs(w.length - t.length) <= 2 && lev(t, w) <= (t.length >= 7 ? 2 : 1)) add(m, 1.5);
+      }
+    }
+    return hits;
+  }
+  function searchParts(model, query) {
+    if (!parts.idx) buildPartsIndex();
+    const { items } = parts.idx;
+    const mN = norm(model);
+    const fam = family(mN);
+    // exact model listed = 2, related model (U1 for U1J) = 1, fits all = 0.5, doesn't fit = 0
+    const fitScore = it => {
+      if (!mN) return 1;
+      if (!it.models.length) return fam && it.fam && it.fam !== fam ? 0 : 0.5;
+      if (it.models.includes(mN)) return 2;
+      return it.models.some(x => modelFits(x, mN)) ? 1 : 0;
+    };
+    const fits = it => fitScore(it) > 0;
+    const raw = String(query || '').trim();
+    const ts = [...new Set(words(raw))];
+    const qN = norm(raw);
+    let scored;
+    if (!ts.length && !qN) {
+      scored = items.filter(fits).map(it => ({ it, sc: fitScore(it) }));
+      scored.sort((a, b) => b.sc - a.sc || String(a.it.p.s).localeCompare(String(b.it.p.s)) || a.it.p.d.localeCompare(b.it.p.d));
+      return scored.map(x => x.it.p);
+    }
+    const perWord = ts.map(matchWord);
+    const allow = ts.length >= 3 ? 1 : 0; // with 3+ words, one may miss
+    scored = [];
+    for (const it of items) {
+      const fs = fitScore(it);
+      if (!fs) continue;
+      let sc = 0, miss = 0;
+      perWord.forEach(m => { const v = m.get(it.i); if (v) sc += v; else miss++; });
+      const pnHit = qN.length >= 3 && it.pnN.includes(qN);
+      if (pnHit) sc += it.pnN === qN ? 20 : 10;
+      else if (miss > allow || (!ts.length)) continue;
+      if (mN) sc += fs * 0.3; // made for this exact model beats related models and "fits all"
+      scored.push({ it, sc });
+    }
+    scored.sort((a, b) => b.sc - a.sc || a.it.p.d.length - b.it.p.d.length || a.it.p.pn.localeCompare(b.it.p.pn));
+    return scored.map(x => x.it.p);
+  }
+
+  // A model text box with suggestions (used by the parts finder)
+  function modelCombo({ value = '', placeholder, onChange, id }) {
+    const input = h('input', { class: 'input', id, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false', placeholder, value, role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false' });
+    const list = h('ul', { class: 'ac-list', role: 'listbox', hidden: true });
+    let items = [], idx = -1;
+    const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); idx = -1; };
+    const pick = m => { input.value = m.label; close(); onChange(input.value); };
+    const show = () => {
+      items = suggestModels(input.value, 8);
+      if (!items.length || (items.length === 1 && items[0].label.toLowerCase() === input.value.trim().toLowerCase())) return close();
+      list.replaceChildren(...items.map((m, i) => {
+        const li = h('li', { role: 'option', 'aria-selected': String(i === idx) }, h('span', { text: m.label }), h('span', { class: 'kind', text: modelKind(m) }));
+        li.addEventListener('mousedown', e => { e.preventDefault(); pick(m); });
+        return li;
+      }));
+      list.hidden = false; input.setAttribute('aria-expanded', 'true');
+    };
+    input.addEventListener('input', () => { idx = -1; show(); onChange(input.value); });
+    input.addEventListener('focus', () => { if (input.value) show(); });
+    input.addEventListener('blur', () => setTimeout(() => {
+      close();
+      const c = checkModel(input.value);
+      if (c.status === 'exact' && input.value !== c.model.label) { input.value = c.model.label; onChange(input.value); }
+    }, 120));
+    input.addEventListener('keydown', e => {
+      if (list.hidden) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); idx = Math.min(idx + 1, items.length - 1); show(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); idx = Math.max(idx - 1, 0); show(); }
+      else if (e.key === 'Enter' && idx >= 0) { e.preventDefault(); pick(items[idx]); }
+      else if (e.key === 'Escape') close();
+    });
+    return { el: h('div', { class: 'ac' }, input, list), input };
+  }
+
+  function copyText(t) {
+    const done = () => toast(`Copied ${t}`, 2000);
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(t).then(done, () => toast(t));
+    toast(t);
+  }
+
+  // The search panel, shared by the Parts finder page and the "add a part" picker on the report form
+  function partsPanel({ model = '', onPick }) {
+    const st = { model, q: '', shown: 40 };
+    const results = h('div', { class: 'parts-results', 'aria-live': 'polite' });
+    const status = h('div', { class: 'parts-status' });
+    const combo = modelCombo({ value: model, id: onPick ? 'pp-model' : 'pf-model', placeholder: 'Any model, or type e.g. U1J, C3X', onChange: v => { st.model = v; st.shown = 40; draw(); } });
+    const qIn = h('input', { class: 'input', type: 'search', id: onPick ? 'pp-q' : 'pf-q', placeholder: 'What part? e.g. hammer, damper felt, key bush', autocomplete: 'off', enterkeyhint: 'search', 'aria-label': 'Describe the part or type a part number' });
+    let timer;
+    qIn.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { st.q = qIn.value; st.shown = 40; draw(); }, 120); });
+
+    function partRow(p) {
+      const fitsTxt = p.m ? `Fits: ${p.m}` : 'Fits all models';
+      const info = h('div', { class: 'part-info' },
+        h('div', { class: 'part-pn', text: p.pn }),
+        h('div', { class: 'part-desc', text: p.d || '(no description)' }),
+        h('div', { class: 'part-meta', text: [p.s, fitsTxt].filter(Boolean).join(' · ') }));
+      if (onPick) return h('li', null, h('button', { class: 'part-item pick', type: 'button', onclick: () => onPick(p) }, info, h('span', { class: 'part-add', text: 'Add' })));
+      return h('li', { class: 'part-item' }, info,
+        h('button', { class: 'btn ghost small', type: 'button', text: 'Copy', 'aria-label': `Copy part number ${p.pn}`, onclick: () => copyText(p.pn) }));
+    }
+
+    function draw() {
+      const n = parts.list.length;
+      const upd = parts.at ? `updated ${fmtDateTime(parts.at)}` : '';
+      if (parts.refreshing && !n) {
+        results.replaceChildren(h('p', { class: 'list-status' }, h('span', { class: 'spinner' }), ' Downloading the parts list…'));
+      } else if (!n) {
+        results.replaceChildren(h('div', { class: 'empty card' }, h('b', { text: 'No parts list on this device yet' }),
+          parts.error === 'offline' || !navigator.onLine ? 'Connect to the internet once to download it. After that it works offline.' :
+            parts.error ? 'Could not download it: ' + parts.error : 'The parts list is empty. Parts will appear here once they are added.'));
+      } else {
+        const found = searchParts(st.model, st.q);
+        const hasQuery = st.q.trim() || norm(st.model);
+        if (!hasQuery) {
+          results.replaceChildren(h('p', { class: 'parts-hint', text: 'Pick the piano model and describe the part in a few words. You do not need the part number.' }));
+        } else if (!found.length) {
+          results.replaceChildren(h('div', { class: 'empty card' }, h('b', { text: 'No matching parts' }),
+            'Try fewer or different words (e.g. "felt" instead of "damper felt treble"), or clear the model.'));
+        } else {
+          results.replaceChildren(
+            h('div', { class: 'parts-count', text: `${found.length} part${found.length > 1 ? 's' : ''}${norm(st.model) ? ' for ' + st.model.trim() : ''}` }),
+            h('ul', { class: 'part-list' }, found.slice(0, st.shown).map(partRow)),
+            ...(found.length > st.shown ? [h('button', { class: 'btn secondary block', type: 'button', text: `Show more (${found.length - st.shown} left)`, onclick: () => { st.shown += 60; draw(); } })] : []));
+        }
+      }
+      status.replaceChildren(
+        h('span', { text: n ? `${n.toLocaleString()} parts on this device${upd ? ' · ' + upd : ''}` : (parts.refreshing ? 'Checking for parts…' : '') }),
+        (DEMO || navigator.onLine) ? h('button', { class: 'link-btn', type: 'button', text: parts.refreshing ? 'Checking…' : 'Check for updates', disabled: !!parts.refreshing, onclick: async () => {
+          const p = refreshParts({ force: true }); draw();
+          const changed = await p; draw();
+          toast(parts.error ? (parts.error === 'offline' ? 'You are offline.' : 'Could not update: ' + parts.error) : changed ? 'Parts list updated.' : 'The parts list is up to date.');
+        } }) : h('span', { class: 'off', text: 'Offline' }));
+    }
+
+    loadPartsCache().then(() => { draw(); const p = refreshParts(); if (p && p.then) { draw(); p.then(ch => { if (ch !== undefined) draw(); }); } });
+    draw();
+    const el = h('div', { class: 'parts-panel' },
+      h('div', { class: 'parts-form' },
+        h('div', { class: 'field' }, h('label', { class: 'label', for: combo.input.id, text: 'Piano model' }), combo.el),
+        h('div', { class: 'field' }, h('label', { class: 'label', for: qIn.id, text: 'Part description or number' }), qIn)),
+      status, results);
+    return { el, focus: () => (model ? qIn : combo.input).focus() };
+  }
+
+  function renderParts() {
+    const panel = partsPanel({});
+    render(
+      h('button', { class: 'btn ghost back', type: 'button', text: '‹ Home', onclick: () => go('home') }),
+      h('h1', { text: 'Parts finder' }),
+      h('p', { class: 'sub', text: 'Find a part number by piano model and a rough description. Works offline once downloaded.' }),
+      panel.el);
+    setTimeout(() => panel.focus(), 50);
+  }
+
+  function pickPart(model) {
+    return new Promise(resolve => {
+      let close;
+      const panel = partsPanel({ model, onPick: p => { close(); resolve(p); } });
+      close = modal(h('div', { class: 'modal wide parts-picker', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Find a part' },
+        h('div', { class: 'picker-head' }, h('h3', { text: 'Find a part' }),
+          h('button', { class: 'btn ghost small', type: 'button', text: 'Close', onclick: () => { close(); resolve(null); } })),
+        panel.el));
+      setTimeout(() => panel.focus(), 50);
+    });
+  }
+
+  // ------------------------------------------------------------------
   // Router
   // ------------------------------------------------------------------
   let adminShown = false;
@@ -512,6 +828,7 @@
     if (view === 'new') return renderForm(null);
     if (view === 'edit') return renderForm(arg);
     if (view === 'detail') return renderDetail(arg);
+    if (view === 'parts') return renderParts();
   }
 
   // ------------------------------------------------------------------
@@ -603,6 +920,7 @@
         go('home');
         loadReports();
         if (state.outbox.length) sync();
+        refreshParts({ force: true });
       } catch (ex) {
         err.textContent = ex instanceof NetworkError ? 'No internet connection. You need to be online the first time you log in.' : ex.message;
         err.hidden = false;
@@ -643,7 +961,7 @@
     const s = state.session;
     const list = mergedReports();
     const q = state.search.trim().toLowerCase();
-    const shown = q ? list.filter(r => [r.model, r.serial, r.comments, colorText(r), (r.services || []).join(' ')].join(' ').toLowerCase().includes(q)) : list;
+    const shown = q ? list.filter(r => [r.model, r.serial, r.comments, colorText(r), (r.services || []).join(' '), (r.parts || []).map(p => p.pn + ' ' + p.desc).join(' ')].join(' ').toLowerCase().includes(q)) : list;
     const errored = state.outbox.filter(i => i.error);
     const waiting = state.outbox.length;
 
@@ -659,6 +977,7 @@
       h('h1', { text: `Hello, ${(s.name || '').split(' ')[0] || s.techId}` }),
       h('p', { class: 'sub', text: [s.company, s.country].filter(Boolean).join(' · ') || ' ' }),
       h('button', { class: 'btn new-report-btn', type: 'button', onclick: () => go('new') }, svgIcon(ICON_PLUS, 24), 'New service report'),
+      h('button', { class: 'btn secondary parts-btn', type: 'button', onclick: () => go('parts') }, svgIcon(ICON_SEARCH, 20), 'Parts finder'),
       installCard(),
       waiting ? h('div', { class: 'notice ' + (errored.length ? 'err' : 'pending') },
         h('span', { text: errored.length
@@ -687,7 +1006,7 @@
     const nPhotos = r.photoCount != null ? r.photoCount : (r.photoIds || []).length;
     return h('li', null, h('button', { class: 'report-item' + (r.pending === 'delete' ? ' is-deleting' : ''), type: 'button', onclick: () => go('detail', r.reportId) },
       h('div', { class: 'ri-top' }, h('span', { class: 'ri-model', text: r.model }), h('span', { class: 'ri-date', text: fmtDate(r.serviceDate) })),
-      h('div', { class: 'ri-meta', text: [`S/N ${r.serial}`, colorText(r), r.reRepair ? 'Re-repair' : '', nPhotos ? `${nPhotos} photo${nPhotos > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') }),
+      h('div', { class: 'ri-meta', text: [`S/N ${r.serial}`, colorText(r), r.reRepair ? 'Re-repair' : '', (r.parts || []).length ? `${r.parts.length} part${r.parts.length > 1 ? 's' : ''}` : '', nPhotos ? `${nPhotos} photo${nPhotos > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ') }),
       h('div', { class: 'chips' }, chips)));
   }
 
@@ -704,8 +1023,9 @@
     const s = state.session;
     const rows = [
       ['Piano model', r.model], ['Serial number', r.serial], ['Color / finish', colorText(r)],
-      ['Service date', fmtDate(r.serviceDate)], ['Service provided', (r.services || []).join(', ')],
+      ['Service date', fmtDate(r.serviceDate)], ['Location', r.serviceLocation || '—'], ['Service provided', (r.services || []).join(', ')],
       ['Re-repair', r.reRepair ? 'Yes' : 'No'], ['Comments', r.comments || '—'],
+      ['Parts used', (r.parts || []).length ? r.parts.map(p => `${p.pn} × ${p.qty}${p.desc ? ' — ' + p.desc : ''}`).join('\n') : '—'],
       ['Technician', `${r.techName || s.name} (${r.techId || s.techId})`],
       ['Submitted', r.submittedAt ? fmtDateTime(r.submittedAt) : 'Not sent yet'],
     ];
@@ -869,6 +1189,12 @@
     const svcWrap = h('div', { class: 'checks' }, SERVICES.map(sv =>
       h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'services', value: sv, checked: (r.services || []).includes(sv), onchange: () => clearErr('services') }), sv)));
 
+    // Location (type of place only — no addresses or customer details)
+    const locSel = h('select', { class: 'select', id: 'f-location' },
+      h('option', { value: '', text: 'Select location…' }),
+      LOCATIONS.map(l => h('option', { value: l, text: l, selected: r.serviceLocation === l })));
+    locSel.addEventListener('change', () => clearErr('location'));
+
     // Re-repair
     const rrYes = h('input', { type: 'radio', name: 'rerepair', value: 'yes', checked: r.reRepair === true });
     const rrNo = h('input', { type: 'radio', name: 'rerepair', value: 'no', checked: r.reRepair !== true });
@@ -877,8 +1203,52 @@
       h('label', { class: 'check' }, rrYes, 'Yes'));
 
     // Comments
-    const comIn = h('textarea', { class: 'textarea', id: 'f-comments', placeholder: 'Anything worth noting: condition, parts replaced, follow-up needed…', maxlength: '5000' });
+    const comIn = h('textarea', { class: 'textarea', id: 'f-comments', placeholder: 'Anything worth noting: condition, problem found, follow-up needed…', maxlength: '5000' });
     comIn.value = r.comments || '';
+
+    // Parts used (optional, up to MAX_PARTS)
+    let usedParts = (r.parts || []).map(p => ({ pn: p.pn, desc: p.desc || '', qty: p.qty || 1 }));
+    const partsBox = h('div', { class: 'used-parts' });
+    const partsBtns = h('div', { class: 'photo-btns' });
+    const partsHint = h('div', { class: 'hint' });
+    const renderUsed = () => {
+      partsBox.replaceChildren(...usedParts.map((p, i) => {
+        const qty = h('input', { class: 'input qty', type: 'number', inputmode: 'numeric', min: '1', max: '999', value: String(p.qty), 'aria-label': `Quantity for part ${i + 1}` });
+        qty.addEventListener('input', () => { p.qty = qty.value; });
+        qty.addEventListener('blur', () => { p.qty = Math.min(999, Math.max(1, parseInt(qty.value, 10) || 1)); qty.value = String(p.qty); });
+        let main;
+        if (p.manual) {
+          const pnIn = h('input', { class: 'input', placeholder: 'Part number', value: p.pn, maxlength: '40', autocapitalize: 'characters', spellcheck: 'false', 'aria-label': `Part number ${i + 1}` });
+          pnIn.addEventListener('input', () => { p.pn = pnIn.value.toUpperCase().trim(); });
+          const dIn = h('input', { class: 'input', placeholder: 'What is it? (optional)', value: p.desc, maxlength: '150', 'aria-label': `Part ${i + 1} description` });
+          dIn.addEventListener('input', () => { p.desc = dIn.value; });
+          main = h('div', { class: 'up-main manual' }, pnIn, dIn);
+        } else {
+          main = h('div', { class: 'up-main' }, h('div', { class: 'part-pn', text: p.pn }), h('div', { class: 'part-desc', text: p.desc || '' }));
+        }
+        return h('div', { class: 'used-part' }, main,
+          h('label', { class: 'up-qty' }, h('span', { text: 'Qty' }), qty),
+          h('button', { class: 'remove-part', type: 'button', 'aria-label': `Remove part ${i + 1}`, text: '×', onclick: () => { usedParts.splice(i, 1); renderUsed(); } }));
+      }));
+      const left = MAX_PARTS - usedParts.length;
+      partsBtns.hidden = left <= 0;
+      partsBox.hidden = !usedParts.length;
+      partsHint.textContent = left > 0 ? (usedParts.length ? `You can add ${left} more part${left > 1 ? 's' : ''}.` : 'Only if you replaced or fitted parts.') : `Maximum of ${MAX_PARTS} parts reached.`;
+    };
+    partsBtns.append(
+      h('button', { class: 'btn secondary small', type: 'button', onclick: async () => {
+        const p = await pickPart(modelIn.value.trim());
+        if (!p) return;
+        const same = usedParts.find(x => x.pn === p.pn);
+        if (same) { same.qty = (parseInt(same.qty, 10) || 1) + 1; toast(`${p.pn} is already listed — quantity is now ${same.qty}.`); }
+        else if (usedParts.length < MAX_PARTS) usedParts.push({ pn: p.pn, desc: p.d || '', qty: 1 });
+        renderUsed();
+      } }, svgIcon(ICON_SEARCH, 18), 'Find a part'),
+      h('button', { class: 'btn secondary small', type: 'button', onclick: () => {
+        usedParts.push({ pn: '', desc: '', qty: 1, manual: true }); renderUsed();
+        const ins = partsBox.querySelectorAll('.up-main.manual input'); if (ins.length) ins[ins.length - 2].focus();
+      } }, svgIcon(ICON_PLUS, 18), 'Type a part number'));
+    renderUsed();
 
     // Photos
     const photoGrid = h('div', { class: 'photos' });
@@ -925,7 +1295,7 @@
     }
     function clearErr(key) {
       const el = errs[key]; if (el) el.hidden = true;
-      const map = { model: modelIn, serial: serialIn, color: colorSel, finish: finishIn, date: dateIn };
+      const map = { model: modelIn, serial: serialIn, color: colorSel, finish: finishIn, date: dateIn, location: locSel };
       if (map[key]) map[key].removeAttribute('aria-invalid');
       if (key === 'finish') finishSel.removeAttribute('aria-invalid');
       if (key === 'services') svcWrap.classList.remove('invalid');
@@ -948,9 +1318,11 @@
       h('label', { class: 'field' }, h('span', { class: 'label' }, 'Color', h('span', { class: 'req', text: '*' })), colorSel, errEl('color')),
       finishField,
       h('label', { class: 'field' }, h('span', { class: 'label' }, 'Service date', h('span', { class: 'req', text: '*' })), dateIn, errEl('date')),
+      h('label', { class: 'field' }, h('span', { class: 'label' }, 'Location', h('span', { class: 'req', text: '*' })), locSel, errEl('location')),
       h('fieldset', null, h('legend', { class: 'label' }, 'Service provided', h('span', { class: 'req', text: '*' }), h('span', { class: 'opt', text: 'select all that apply' })), svcWrap, errEl('services')),
       h('fieldset', null, h('legend', { class: 'label' }, 'Re-repair?', h('span', { class: 'opt', text: 'was this piano repaired before for the same problem?' })), rrWrap),
       h('label', { class: 'field' }, h('span', { class: 'label' }, 'Comments', h('span', { class: 'opt', text: 'optional' })), comIn),
+      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Parts used', h('span', { class: 'opt', text: `optional · up to ${MAX_PARTS}` })), partsBox, partsBtns, partsHint),
       h('div', { class: 'field' }, h('span', { class: 'label' }, 'Pictures', h('span', { class: 'opt', text: `optional · up to ${MAX_PHOTOS}` })), photoGrid, photoBtns, photoHint, camIn, galIn),
       formErr,
       h('div', { class: 'form-actions' }, submitBtn,
@@ -970,8 +1342,10 @@
         specialFinish: colorSel.value === 'OTHER' ? (finishSel.value === OTHER_TYPED ? finishIn.value.trim() : finishSel.value) : '',
         serviceDate: dateIn.value,
         services: [...svcWrap.querySelectorAll('input:checked')].map(i => i.value),
+        serviceLocation: locSel.value,
         reRepair: rrYes.checked,
         comments: comIn.value.trim(),
+        parts: usedParts.map(p => ({ pn: String(p.pn || '').trim().toUpperCase(), desc: String(p.desc || '').trim(), qty: Math.min(999, Math.max(1, parseInt(p.qty, 10) || 1)) })).filter(p => p.pn),
       };
       let first = null;
       const fail = (key, msg, el) => { setErr(key, msg, el); if (!first) first = el || errs[key]; };
@@ -981,6 +1355,7 @@
       if (data.color === 'OTHER' && !data.specialFinish) fail('finish', finishSel.value === OTHER_TYPED ? 'Type the finish.' : 'Select the finish.', finishSel.value === OTHER_TYPED ? finishIn : finishSel);
       if (!data.serviceDate) fail('date', 'Pick the service date.', dateIn);
       else if (data.serviceDate > todayStr()) fail('date', 'The service date cannot be in the future.', dateIn);
+      if (!data.serviceLocation) fail('location', 'Select the location.', locSel);
       if (!data.services.length) { fail('services', 'Select at least one service.'); svcWrap.classList.add('invalid'); }
       if (first) {
         formErr.textContent = 'Please fix the highlighted fields.'; formErr.hidden = false;
@@ -1041,6 +1416,7 @@
     m.hidden = !m.hidden;
   });
   document.addEventListener('click', e => { if (!e.target.closest('#menu')) $('#menu').hidden = true; });
+  $('#partsBtn').addEventListener('click', () => go('parts'));
   $('#logoutBtn').addEventListener('click', async () => {
     const n = state.outbox.length;
     const ok = await confirmBox({
@@ -1054,7 +1430,7 @@
     go('login');
   });
 
-  window.addEventListener('online', () => { renderSyncPill(); if (state.session) { sync(); loadReports(); } });
+  window.addEventListener('online', () => { renderSyncPill(); if (state.session) { sync(); loadReports(); refreshParts(); } });
   window.addEventListener('offline', () => { renderSyncPill(); if (state.view === 'home') renderHome(); });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && state.session && navigator.onLine) { if (state.outbox.length) sync(); loadReports({ silent: true }); }
@@ -1077,11 +1453,12 @@
       go('home');
       loadReports();
       if (state.outbox.length) sync();
+      loadPartsCache().then(() => refreshParts());
     } else go('login');
   })();
 
   // Shared helpers for admin.js
   const core = { h, render, callApi, toast, go, state, kv, modal, fmtDate, fmtDateTime, handleAuthFailure, NetworkError };
   // Exposed for automated tests only
-  window.__psr = { suggestModels, checkModel, state };
+  window.__psr = { suggestModels, checkModel, state, searchParts, parseModels, parts };
 })();

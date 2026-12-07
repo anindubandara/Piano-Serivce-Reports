@@ -87,7 +87,7 @@ Technicians need to be online the first time they log in. After that, the app op
 
 ## What technicians fill in
 
-Piano model (typing "u1j" or "c3x" shows suggestions such as U1J, C3X, GB1K SC3, DC3X ENPRO), serial number, color (Polished Ebony, Polished White, or Other Special Finish with a dropdown of the finishes that model comes in, e.g. PM – Polished Mahogany), service date, services done, re-repair Yes/No, optional comments and up to 3 photos. Their name, country and company are added automatically. Customer and location details are not collected.
+Piano model (typing "u1j" or "c3x" shows suggestions such as U1J, C3X, GB1K SC3, DC3X ENPRO), serial number, color (Polished Ebony, Polished White, or Other Special Finish with a dropdown of the finishes that model comes in, e.g. PM – Polished Mahogany), service date, location (Showroom, Music School/Institute, Customer Residence, Rental Company/Rental Piano or Other: the type of place only, never an address), services done, re-repair Yes/No, optional comments, optional parts used (up to 4, with quantity) and up to 3 photos. Their name, country and company are added automatically. Customer and location details are not collected.
 
 Technicians never see the long YRMS codes. The admin work-system download converts **model + color** into the official product code, e.g. C3X + Polished White → `C3 PWH//X.LZ.WITH BENCH`.
 
@@ -100,6 +100,27 @@ Many models have several YRMS codes for the same finish (AZ / LZ market codes). 
 | U1J | PE | U1J PE//LZ WITH BENCH |
 
 Finish codes: PE (ebony), PWH (white), PM, PAW, SAW, PDAW, PBIV, SDW and so on. Leave Finish Code empty to use that code for every finish of the model. You can also add rows for models that aren't in the product list (e.g. older pianos), and the export will use them. Changes apply the next time you press **Refresh data** on the dashboard.
+
+## Parts finder (Parts tab)
+
+Technicians open **Parts finder** from the home screen (or the account menu), pick the piano model and type a rough description such as "hammer", "damper felt" or "key bush". Spelling mistakes are tolerated, and typing a part number also works. Only the part number and description are shown, never prices or stock. The list is saved on the phone, so searching works offline after the first time the app is opened online.
+
+The list lives on the **Parts** tab of the Google Sheet, one row per part:
+
+| Part Number | Description | Models | Section | Active | Notes |
+|---|---|---|---|---|---|
+| (part no.) | Hammer assembly, bass | U1J, U3J | Action | | |
+| (part no.) | Repetition spring | C1X-C7X | Action | | |
+
+- **Models**: the models the part fits, separated by commas. Ranges like `C1X-C7X` work. Leave it blank for parts that fit every model. A short name such as `U1` also matches U1J, U1H and so on.
+- **Section** (optional): e.g. Action, Keys, Pedals, Strings. It is searchable too.
+- **Active**: leave blank to show the part. Type FALSE to hide it without deleting the row.
+
+**Loading the handbook parts:** `parts-seed.csv` (in the app files) holds all 2,632 parts from the Piano Service Parts Handbook (2012). In the Google Sheet, use **Service Reports → Import parts from handbook file**. It adds every part that isn't on the Parts tab yet and never changes rows that are already there, so it is safe to run again. The first time, Google asks you to allow the script to "connect to an external service": that is it downloading parts-seed.csv from your GitHub Pages site.
+
+Add, fix or hide rows any time. Phones download the changes the next time they open the Parts finder online (or tap **Check for updates**). No app update is needed.
+
+**Parts used on a report:** on the report form, technicians can tap **Find a part** (searches the same list, with the piano model already filled in) or **Type a part number** for parts not in the list yet, and set a quantity. This section is optional. Parts appear in the report detail, the PDF, a **Parts Used** column in the raw Excel, and in **Part Code / Part Qty One–Four** of the work-system file. Four is the limit because the work-system file has four part slots.
 
 ## Admin dashboard
 
@@ -146,11 +167,11 @@ Changes to the app files on GitHub reach technicians automatically the next time
 For when you already have the earlier version running. Your existing reports, technicians and passwords are kept.
 
 1. **Update the Google script.** In your sheet open **Extensions → Apps Script**, select everything in `Code.gs`, paste in the new `apps-script/Code.gs`, and click **Save**.
-2. **Run setup once** (function dropdown → `setup` → **Run**). It's safe: nothing is deleted. It adds the new columns (**Re-repair** on the Reports tab, **Service Center Name** and **Distributor Code** on the Technicians tab) and a new **Product Codes** tab. It won't show a new admin password.
+2. **Run setup once** (function dropdown → `setup` → **Run**). It's safe: nothing is deleted. It adds any new columns (such as **Service Location** and **Parts Used** on the Reports tab) and any new tabs (**Product Codes**, **Parts**). It won't show a new admin password.
 3. **Publish the new script version:** **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. The URL stays the same.
-4. **Fill in Service Center Name and Distributor Code** for each technician on the Technicians tab.
-5. **Delete the old "Location / Customer" column** on the Reports tab (right-click the column header → Delete column). The app no longer uses it, and deleting it removes any customer details collected before.
-6. **Upload the new app files to GitHub, but NOT `config.js`.** Your `config.js` on GitHub holds your script URL; the one in this zip is blank, and uploading it would switch the app back to demo mode. Files to upload: `index.html`, `app.js`, `admin.js`, `styles.css`, `models.js`, `sw.js`, `README.md` and the `icons` folder. If you upload `config.js` by mistake, just paste your URL back in.
+4. **Fill in Service Center Name and Distributor Code** for each technician on the Technicians tab, if you haven't already.
+5. **Delete the old "Location / Customer" column** (if it's still there) on the Reports tab (right-click the column header → Delete column). The app no longer uses it, and deleting it removes any customer details collected before.
+6. **Upload the new app files to GitHub, but NOT `config.js`.** Your `config.js` on GitHub holds your script URL; the one in this zip is blank, and uploading it would switch the app back to demo mode. Files to upload: `index.html`, `app.js`, `admin.js`, `styles.css`, `models.js`, `sw.js`, `parts-seed.csv`, `README.md` and the `icons` folder. If you upload `config.js` by mistake, just paste your URL back in.
 7. Open the app and refresh it (on phones, close and reopen it). Technicians get the new version automatically the next time they open it online.
 
 Older reports (e.g. "Yamaha U1") convert normally, because the "Yamaha" prefix is ignored. Before downloading, the work-system file warns you about any report it can't convert, such as a model that isn't in the list or a free-typed finish. Fix those with a row on the Product Codes tab.

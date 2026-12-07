@@ -10,7 +10,7 @@
   let core;            // helpers from app.js
   const A = {          // admin state
     data: null, error: null, loading: false,
-    f: { from: '', to: '', country: '', tech: '', service: '', q: '', deleted: false },
+    f: { from: '', to: '', country: '', tech: '', service: '', location: '', q: '', deleted: false },
     shown: 40,
   };
 
@@ -92,7 +92,8 @@
       if (f.country && r.country !== f.country) return false;
       if (f.tech && r.techId !== f.tech) return false;
       if (f.service && !(r.services || []).includes(f.service)) return false;
-      if (q && ![r.model, r.serial, r.comments, r.techName, r.techId, r.country, r.company, colorText(r)].join(' ').toLowerCase().includes(q)) return false;
+      if (f.location && r.serviceLocation !== f.location) return false;
+      if (q && ![r.model, r.serial, r.comments, r.techName, r.techId, r.country, r.company, colorText(r), partsText(r, ' ')].join(' ').toLowerCase().includes(q)) return false;
       return true;
     }).sort((a, b) => String(b.serviceDate).localeCompare(String(a.serviceDate)) || String(b.submittedAt).localeCompare(String(a.submittedAt)));
   }
@@ -103,6 +104,7 @@
     if (f.country) parts.push(f.country);
     if (f.tech) { const t = (A.data.technicians || []).find(x => x.techId === f.tech); parts.push(t ? `${t.name} (${t.techId})` : f.tech); }
     if (f.service) parts.push(f.service);
+    if (f.location) parts.push(f.location);
     if (f.q) parts.push(`"${f.q}"`);
     if (f.deleted) parts.push('incl. deleted');
     return parts.length ? parts.join(' · ') : 'All reports';
@@ -149,9 +151,11 @@
     els.tech = h('select', { class: 'select', 'aria-label': 'Technician' });
     els.service = h('select', { class: 'select', 'aria-label': 'Service' },
       h('option', { value: '', text: 'All services' }), SERVICES.map(sv => h('option', { value: sv, text: sv, selected: f.service === sv })));
+    els.location = h('select', { class: 'select', 'aria-label': 'Location' },
+      h('option', { value: '', text: 'All locations' }), ['Showroom', 'Music School/Institute', 'Customer Residence', 'Rental Company/Rental Piano', 'Other'].map(l => h('option', { value: l, text: l, selected: f.location === l })));
     els.q = h('input', { class: 'input', type: 'search', placeholder: 'Search model, serial, comments…', value: f.q, 'aria-label': 'Search' });
     els.deleted = h('input', { type: 'checkbox', checked: f.deleted });
-    onF('from', els.from); onF('to', els.to); onF('country', els.country); onF('tech', els.tech); onF('service', els.service); onF('q', els.q); onF('deleted', els.deleted, 'checked');
+    onF('from', els.from); onF('to', els.to); onF('country', els.country); onF('tech', els.tech); onF('service', els.service); onF('location', els.location); onF('q', els.q); onF('deleted', els.deleted, 'checked');
 
     els.results = h('div');
     els.status = h('p', { class: 'list-status' });
@@ -176,11 +180,12 @@
           h('label', { class: 'field' }, h('span', { class: 'label', text: 'Country' }), els.country),
           h('label', { class: 'field' }, h('span', { class: 'label', text: 'Technician' }), els.tech),
           h('label', { class: 'field' }, h('span', { class: 'label', text: 'Service' }), els.service),
+          h('label', { class: 'field' }, h('span', { class: 'label', text: 'Location' }), els.location),
           h('label', { class: 'field span2' }, h('span', { class: 'label', text: 'Search' }), els.q)),
         h('div', { class: 'filter-foot' },
           h('label', { class: 'inline-check' }, els.deleted, 'Include deleted reports'),
           h('button', { class: 'btn ghost small', type: 'button', text: 'Clear filters', onclick: () => {
-            Object.assign(f, { from: '', to: '', country: '', tech: '', service: '', q: '', deleted: false });
+            Object.assign(f, { from: '', to: '', country: '', tech: '', service: '', location: '', q: '', deleted: false });
             render();
           } }))),
       els.results, els.status);
@@ -241,13 +246,18 @@
       h('div', { class: 'chips' }, chips)));
   }
 
+  // "PN × qty — description" per part
+  function partsText(r, sep = '\n', withDesc = true) {
+    return (r.parts || []).map(p => `${p.pn} × ${p.qty}${withDesc && p.desc ? ' — ' + p.desc : ''}`).join(sep);
+  }
+
   function showDetail(r) {
     const h = core.h;
     const rows = [
       ['Technician', `${r.techName} (${r.techId})`], ['Country', r.country], ['Company', r.company],
       ['Piano model', r.model], ['Product code (for YRMS)', resolveCode(r).code || '— (' + (resolveCode(r).why || 'not found') + ')'], ['Serial number', r.serial], ['Color / finish', colorText(r)],
-      ['Service date', core.fmtDate(r.serviceDate)], ['Service provided', (r.services || []).join(', ')],
-      ['Re-repair', r.reRepair ? 'Yes' : 'No'], ['Comments', r.comments || '—'],
+      ['Service date', core.fmtDate(r.serviceDate)], ['Location', r.serviceLocation || '—'], ['Service provided', (r.services || []).join(', ')],
+      ['Re-repair', r.reRepair ? 'Yes' : 'No'], ['Comments', r.comments || '—'], ['Parts used', partsText(r) || '—'],
       ['Submitted', core.fmtDateTime(r.submittedAt)], r.editedAt ? ['Last edited', core.fmtDateTime(r.editedAt)] : null,
       ['Status', r.status], ['Report ID', r.reportId],
     ].filter(Boolean);
@@ -334,15 +344,15 @@
 
   async function buildXlsx(reports, technicians) {
     const RH = ['Report ID', 'Status', 'Submitted At', 'Last Edited', 'Service Date', 'Technician ID', 'Technician Name', 'Country', 'Company / Distributor',
-      'Piano Model', 'Official Product Code', 'Serial Number', 'Color', 'Special Finish', 'Tuning', 'Regulation', 'Voicing', 'Repair', 'Services',
-      'Re-repair', 'Comments', 'Photo Count', 'Photo 1', 'Photo 2', 'Photo 3'];
-    const RW = [38, 9, 17, 17, 12, 14, 22, 14, 24, 16, 32, 15, 22, 22, 9, 11, 9, 9, 30, 10, 60, 11, 45, 45, 45];
+      'Piano Model', 'Official Product Code', 'Serial Number', 'Color', 'Special Finish', 'Location', 'Tuning', 'Regulation', 'Voicing', 'Repair', 'Services',
+      'Re-repair', 'Comments', 'Parts Used', 'Photo Count', 'Photo 1', 'Photo 2', 'Photo 3'];
+    const RW = [38, 9, 17, 17, 12, 14, 22, 14, 24, 16, 32, 15, 22, 22, 26, 9, 11, 9, 9, 30, 10, 60, 45, 11, 45, 45, 45];
     const rrows = reports.map(r => {
       const sv = r.services || [], urls = r.photoUrls || [];
       return [r.reportId, r.status || 'Active', dateTimeCell(r.submittedAt), dateTimeCell(r.editedAt), dateCell(r.serviceDate), r.techId, r.techName, r.country, r.company || '',
-        r.model, resolveCode(r).code, r.serial, COLOR_LABELS[r.color] || r.color, r.specialFinish || '',
+        r.model, resolveCode(r).code, r.serial, COLOR_LABELS[r.color] || r.color, r.specialFinish || '', r.serviceLocation || '',
         sv.includes('Tuning'), sv.includes('Regulation'), sv.includes('Voicing'), sv.includes('Repair'), sv.join(', '),
-        !!r.reRepair, r.comments || '', (r.photoIds || []).length, urls[0] || '', urls[1] || '', urls[2] || ''];
+        !!r.reRepair, r.comments || '', partsText(r, '; '), (r.photoIds || []).length, urls[0] || '', urls[1] || '', urls[2] || ''];
     });
     const counts = new Map(); for (const r of reports) counts.set(r.techId, (counts.get(r.techId) || 0) + 1);
     const TH = ['Technician ID', 'Name', 'Country', 'Company / Distributor', 'Role', 'Active', 'Service Center Name', 'Distributor Code', 'Reports (in this export)'];
@@ -409,10 +419,17 @@
       const d = ddmmyyyy(r.serviceDate);
       return [String(i + 1), r.serial || '', resolveCode(r).code, WO_FIXED.warranty, r.reRepair ? 'Yes' : 'No', WO_FIXED.status, d, d,
         WO_FIXED.issue, r.comments || '-', (r.services || []).join(', ') || '-', WO_FIXED.customer, WO_FIXED.email,
-        dialCode(t.country || r.country), WO_FIXED.phone, '', '', '', '', '', '', '', '', '', '0', '0', '0',
+        dialCode(t.country || r.country), WO_FIXED.phone, '', ...partSlots(r), '0', '0', '0',
         t.serviceCenter || '', t.distributorCode || ''];
     });
     return { list, rows };
+  }
+
+  // Part Code / Qty pairs for the four slots in the work system file
+  function partSlots(r) {
+    const out = [];
+    for (let i = 0; i < 4; i++) { const p = (r.parts || [])[i]; out.push(p ? p.pn : '', p ? String(p.qty) : ''); }
+    return out;
   }
 
   function workOrderIssues(list) {
@@ -675,8 +692,9 @@
         { key: 'tech', title: 'Technician', w: 108 },
         { key: 'model', title: 'Model', w: 84 },
         { key: 'serial', title: 'Serial no.', w: 70 },
-        { key: 'finish', title: 'Finish', w: 78 },
-        { key: 'services', title: 'Services', w: 86 },
+        { key: 'finish', title: 'Finish', w: 72 },
+        { key: 'services', title: 'Services', w: 80 },
+        { key: 'loc', title: 'Location', w: 72 },
         { key: 're', title: 'Re-repair', w: 50 },
         { key: 'comments', title: 'Comments', w: 0 },
         { key: 'photos', title: 'Photos', w: 44 },
@@ -711,9 +729,11 @@
         cells.serial = [await block(r.serial, { size: 8.5, maxW: cellW(cols[3]), maxLines: 2 })];
         cells.finish = [await block(colorText(r), { size: 8.5, maxW: cellW(cols[4]), maxLines: 3 })];
         cells.services = [await block((r.services || []).join(', '), { size: 8.5, maxW: cellW(cols[5]), maxLines: 3 })];
-        cells.re = [await block(r.reRepair ? 'Yes' : 'No', { size: 8.5, bold: !!r.reRepair, maxW: cellW(cols[6]) })];
-        cells.comments = [await block(r.comments || '', { size: 8, maxW: cellW(cols[7]), maxLines: 14, colorCss: '#1c1a22' })];
-        cells.photos = [await block(String((r.photoIds || []).length || '—'), { size: 8.5, maxW: cellW(cols[8]) })];
+        cells.loc = [await block(r.serviceLocation || '—', { size: 8.5, maxW: cellW(cols.find(c => c.key === 'loc')), maxLines: 3 })];
+        cells.re = [await block(r.reRepair ? 'Yes' : 'No', { size: 8.5, bold: !!r.reRepair, maxW: cellW(cols.find(c => c.key === 're')) })];
+        cells.comments = [await block(r.comments || '', { size: 8, maxW: cellW(cols.find(c => c.key === 'comments')), maxLines: 14, colorCss: '#1c1a22' })];
+        if ((r.parts || []).length) cells.comments.push(await block('Parts: ' + partsText(r, ', ', false), { size: 7.5, bold: true, color: C.accent, colorCss: '#3b1f6b', maxW: cellW(cols.find(c => c.key === 'comments')), maxLines: 4 }));
+        cells.photos = [await block(String((r.photoIds || []).length || '—'), { size: 8.5, maxW: cellW(cols.find(c => c.key === 'photos')) })];
         const cellH = k => cells[k].reduce((s, b) => s + b.height, 0) + (cells[k].length - 1) * 2;
         const rowH = Math.max(18, ...cols.map(c => cellH(c.key))) + PAD * 2;
         if (y - rowH < BOTTOM) { startPage(false); zebra = false; }
@@ -743,6 +763,6 @@
     init(c) { core = c; },
     render() { render(); },
     // for automated tests
-    _buildXlsx: (r, t) => buildXlsx(r, t), _workOrderRows: workOrderRows, _workOrderFileName: workOrderFileName, _dialCode: dialCode, _resolveCode: resolveCode, _buildPdf: (l) => buildPdf(l, stats(l)), _A: A, _filtered: filtered,
+    _buildXlsx: (r, t) => buildXlsx(r, t), _partSlots: partSlots, _workOrderRows: workOrderRows, _workOrderFileName: workOrderFileName, _dialCode: dialCode, _resolveCode: resolveCode, _buildPdf: (l) => buildPdf(l, stats(l)), _A: A, _filtered: filtered,
   };
 })();

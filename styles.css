@@ -335,3 +335,36 @@ legend { padding: 0; }
 .issue-list { margin: 0 0 14px; padding-left: 20px; color: var(--ink-2); }
 .issue-list li + li { margin-top: 6px; }
 .admin .hint { margin-top: 8px; }
+
+/* ---------- Parts finder ---------- */
+.parts-btn { width: 100%; margin-top: 10px; min-height: 50px; font-size: 16px; border-radius: 14px; }
+.parts-panel .parts-form { display: grid; gap: 4px; }
+@media (min-width: 640px) { .parts-panel .parts-form { grid-template-columns: 2fr 3fr; gap: 12px; } }
+.parts-status { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--ink-3); margin: 2px 0 12px; }
+.parts-status .off { color: var(--warn); font-weight: 600; }
+.link-btn { background: none; border: 0; padding: 4px 0; color: var(--accent-2); font-weight: 600; font-size: 13px; cursor: pointer; }
+.link-btn:disabled { color: var(--ink-3); cursor: default; }
+.parts-hint { color: var(--ink-2); background: var(--accent-soft); border-radius: 12px; padding: 14px 16px; margin: 0; }
+.parts-count { font-size: 13px; color: var(--ink-2); font-weight: 600; margin: 0 0 8px; }
+.part-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.part-item { display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 12px; box-shadow: var(--shadow); padding: 12px 12px 12px 14px; width: 100%; text-align: left; border: 0; font: inherit; color: inherit; }
+.part-item.pick { cursor: pointer; border: 1.5px solid transparent; }
+.part-item.pick:hover, .part-item.pick:focus-visible { border-color: var(--accent-2); }
+.part-info { flex: 1; min-width: 0; }
+.part-pn { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight: 700; font-size: 16px; color: var(--accent); letter-spacing: .3px; word-break: break-all; }
+.part-desc { font-size: 15px; margin-top: 2px; }
+.part-meta { font-size: 12.5px; color: var(--ink-3); margin-top: 3px; }
+.part-add { flex: none; background: var(--accent); color: #fff; border-radius: 999px; padding: 6px 14px; font-weight: 600; font-size: 14px; }
+.modal.parts-picker { max-width: 640px; max-height: calc(100vh - 40px); overflow-y: auto; background: var(--bg); }
+.picker-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.picker-head h3 { margin: 0; }
+/* parts used on the report form */
+.used-parts { display: grid; gap: 8px; margin-bottom: 10px; }
+.used-part { display: flex; align-items: center; gap: 10px; background: var(--bg); border: 1.5px solid var(--line); border-radius: 12px; padding: 10px; }
+.up-main { flex: 1; min-width: 0; }
+.up-main.manual { display: grid; gap: 6px; }
+.up-main .part-pn { font-size: 15px; }
+.up-main .part-desc { font-size: 14px; color: var(--ink-2); }
+.up-qty { display: flex; flex-direction: column; align-items: center; font-size: 12px; color: var(--ink-3); gap: 2px; }
+.input.qty { width: 64px; text-align: center; padding: 8px 4px; }
+.remove-part { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--bad-soft); color: var(--bad); font-size: 20px; line-height: 1; cursor: pointer; }
