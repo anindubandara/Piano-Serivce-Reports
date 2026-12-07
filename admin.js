@@ -578,12 +578,13 @@
       let out = lines;
       if (maxLines && lines.length > maxLines) { out = lines.slice(0, maxLines); out[maxLines - 1] += '…'; }
       const lh = size * 1.25;
-      c.width = Math.ceil(maxW * S); c.height = Math.ceil(out.length * lh * S + size * 0.3 * S);
+      const top = size * 0.45; // headroom for Hindi reph / Arabic marks above the line box
+      c.width = Math.ceil(maxW * S); c.height = Math.ceil((top + out.length * lh + size * 0.3) * S);
       ctx.font = font; ctx.fillStyle = color; ctx.textBaseline = 'top';
       ctx.direction = rtl ? 'rtl' : 'ltr'; ctx.textAlign = rtl ? 'right' : 'left';
-      out.forEach((l, i) => ctx.fillText(l, rtl ? c.width : 0, i * lh * S));
+      out.forEach((l, i) => ctx.fillText(l, rtl ? c.width : 0, (top + i * lh) * S));
       const png = await doc.embedPng(c.toDataURL('image/png'));
-      const res = { png, w: maxW, h: c.height / S, lines: out.length };
+      const res = { png, w: maxW, h: c.height / S - top, top, lines: out.length };
       imgCache.set(key, res);
       return res;
     }
@@ -598,7 +599,7 @@
         return { height: lines.length * lh, draw(p, x, yTop) { lines.forEach((l, i) => { if (l) p.drawText(l, { x, y: yTop - size - i * lh + size * 0.18, size, font, color }); }); } };
       }
       const img = await textImage(text, size, bold, maxW, colorCss, maxLines);
-      return { height: img.h, draw(p, x, yTop) { p.drawImage(img.png, { x, y: yTop - img.h, width: img.w, height: img.h }); } };
+      return { height: img.h, draw(p, x, yTop) { p.drawImage(img.png, { x, y: yTop - img.h, width: img.w, height: img.h + img.top }); } };
     }
     const txt = (p, t, x, y, size, font, color) => { // single short line, safe fallback
       t = clean(t);

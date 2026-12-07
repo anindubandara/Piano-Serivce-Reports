@@ -1,6 +1,6 @@
 // Service worker: lets the app open with no internet.
 // Strategy: network first (so updates on GitHub show up straight away), cached copy when offline.
-const CACHE = 'psr-shell-v5';
+const CACHE = 'psr-shell-v6';
 const SHELL = [
   './',
   './index.html',
@@ -13,6 +13,10 @@ const SHELL = [
   './icons/icon-512.png',
   './icons/apple-touch-icon.png',
   './admin.js',
+  './i18n.js',
+  './summary.js',
+  './vendor/pdf-lib.min.js',
+  './vendor/jszip.min.js',
 ];
 
 self.addEventListener('install', event => {

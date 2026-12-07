@@ -122,6 +122,20 @@ Add, fix or hide rows any time. Phones download the changes the next time they o
 
 **Parts used on a report:** on the report form, technicians can tap **Find a part** (searches the same list, with the piano model already filled in) or **Type a part number** for parts not in the list yet, and set a quantity. This section is optional. Parts appear in the report detail, the PDF, a **Parts Used** column in the raw Excel, and in **Part Code / Part Qty One–Four** of the work-system file. Four is the limit because the work-system file has four part slots.
 
+## Languages
+
+Technicians can use the app in English, Русский, العربية, Français or हिन्दी. They pick it from the dropdown on the login screen or in the account menu; it is remembered on that phone, and the first time it follows the phone's language. Arabic switches the screens to right-to-left.
+
+- Only what technicians see is translated. Saved data (services, locations, colors) is always stored in English, so the Google Sheet, admin exports and the YRMS file are unchanged.
+- Comments stay in whatever language the technician typed. Part descriptions, model names and colour codes stay as they are.
+- Parts finder searches use English part names, so technicians describe parts in English (the hint says so in each language).
+- The admin dashboard is always English.
+- All wording lives in **i18n.js**. To fix a translation, edit the text for that language there and upload the file. Keep anything in {curly brackets} as it is.
+
+## My summary (technicians)
+
+Each technician has a **My summary** button on the home screen (and in the menu). It downloads a PDF or Excel summary of **their own reports only**, filtered by month, model and service type, in their chosen language. The file is built on the phone from the reports the app already has, so it also works offline. Reports not yet sent are included and marked "Not sent".
+
 ## Admin dashboard
 
 Log in on the normal login page with your admin ID and password. Instead of the technician screen you get:
